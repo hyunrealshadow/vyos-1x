@@ -188,6 +188,45 @@ class TestPoolStateMachine(unittest.TestCase):
         self.assertTrue(allocs[0].deprecated)
         self.assertEqual(routes, [])
 
+    def test_rebind6_vltime_zero_triggers_deprecation(self):
+        # RFC 8415 / dhcpcd REBIND6 carries old prefix with vltime=0 alongside new prefix
+        sm = PoolStateMachine(
+            specs={'wan-pd': PoolSpec(name='wan-pd', deprecate_old_prefix=600)},
+            requests=[
+                AllocationRequest(
+                    consumer_id='iface:eth1:wan-pd',
+                    pool_name='wan-pd',
+                    subnet_id=0,
+                    address='::1/64',
+                    interface='eth1',
+                )
+            ],
+        )
+        sm.apply_pd_event(
+            'wan-pd',
+            'eth0:pd0',
+            'BOUND6',
+            [{'prefix': '2001:db8:cafe:10::/60', 'pltime': 120, 'vltime': 300}],
+            now=100.0,
+        )
+        sm.apply_pd_event(
+            'wan-pd',
+            'eth0:pd0',
+            'REBIND6',
+            [
+                {'prefix': '2001:db8:cafe:20::/60', 'pltime': 120, 'vltime': 300},
+                {'prefix': '2001:db8:cafe:10::/60', 'pltime': 0, 'vltime': 0},
+            ],
+            now=200.0,
+        )
+        allocs, _, _ = sm.compute_allocations(now=210.0)
+        by_addr = {a.address: a for a in allocs}
+        self.assertIn('2001:db8:cafe:20::1/64', by_addr)
+        self.assertIn('2001:db8:cafe:10::1/64', by_addr)
+        self.assertFalse(by_addr['2001:db8:cafe:20::1/64'].deprecated)
+        self.assertTrue(by_addr['2001:db8:cafe:10::1/64'].deprecated)
+        self.assertEqual(by_addr['2001:db8:cafe:10::1/64'].preferred_lifetime, 0)
+
     def test_static_ula_and_dynamic_pd_coexist(self):
         sm = PoolStateMachine(
             specs={
@@ -315,6 +354,23 @@ class TestSystemApplierAndHookParser(unittest.TestCase):
         )
         self.assertEqual(parsed['dns_servers'], ['2400:3200::1', '2400:3200:baba::1'])
         self.assertEqual(parsed['domain_search'], ['home.arpa'])
+
+    def test_parse_dhcpcd9_iaid_env_format(self):
+        # Real dhcpcd-9.4.1 environment uses 1-based option index and hex _iaid
+        env = {
+            'interface': 'eth0',
+            'reason': 'BOUND6',
+            'new_dhcp6_ia_pd1_iaid': '00000000',
+            'new_dhcp6_ia_pd1_prefix1': '2001:db8:cafe:10::',
+            'new_dhcp6_ia_pd1_prefix1_length': '60',
+            'new_dhcp6_ia_pd1_prefix1_pltime': '120',
+            'new_dhcp6_ia_pd1_prefix1_vltime': '300',
+        }
+        parsed = parse_dhcpcd_pd_env(env)
+        self.assertEqual(
+            parsed['pd_new']['0'],
+            [{'prefix': '2001:db8:cafe:10::/60', 'pltime': 120, 'vltime': 300}],
+        )
 
     @unittest.skipIf(jinja2 is None, 'jinja2 is not installed')
     def test_dhcpcd_templates_render(self):

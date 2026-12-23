@@ -488,6 +488,10 @@ class PoolStateMachine:
                 norm = str(IPv6Network(raw_pfx, strict=False))
                 pltime = _parse_lifetime(item.get('pltime'), INFINITY_LIFETIME)
                 vltime = _parse_lifetime(item.get('vltime'), INFINITY_LIFETIME)
+                # RFC 8415 / dhcpcd REBIND6 may include old prefixes with valid-lifetime 0
+                # to signal revocation; treat them as absent so they enter RFC 9096 grace.
+                if vltime == 0:
+                    continue
                 if vltime < pltime:
                     pltime = vltime
                 incoming_by_norm[norm] = (pltime, vltime)
@@ -791,8 +795,26 @@ class PoolStateMachine:
         }
 
 
+def _normalize_iaid(raw_iaid: str) -> str:
+    cleaned = raw_iaid.strip().replace(':', '').replace('-', '')
+    if cleaned.lower().startswith('0x'):
+        cleaned = cleaned[2:]
+    if not cleaned:
+        return raw_iaid.strip()
+    try:
+        return str(int(cleaned, 16))
+    except ValueError:
+        return raw_iaid.strip()
+
+
 def parse_dhcpcd_pd_env(env: dict[str, str]) -> dict:
-    """Parse dhcpcd hook environment variables for DHCPv6-PD prefixes and DNS options."""
+    """Parse dhcpcd hook environment variables for DHCPv6-PD prefixes and DNS options.
+
+    Note: dhcpcd 9.x names PD options by 1-based option index (new_dhcp6_ia_pd1_*)
+    and exposes the configured IAID separately in new_dhcp6_ia_pd1_iaid (hex).
+    We key returned pd_new / pd_old dicts by the normalized IAID (e.g. '0', '1')
+    when available, falling back to the option index otherwise.
+    """
     interface = env.get('interface', '')
     reason = env.get('reason', '')
 
@@ -803,23 +825,25 @@ def parse_dhcpcd_pd_env(env: dict[str, str]) -> dict:
         match = _PD_PREFIX_RE.match(key)
         if not match or not value:
             continue
-        bucket_name, ia_id, idx = match.groups()
+        bucket_name, opt_idx, idx = match.groups()
         prefix_addr = value.strip()
-        prefix_len = env.get(f'{bucket_name}_dhcp6_ia_pd{ia_id}_prefix{idx}_length', '').strip()
+        prefix_len = env.get(f'{bucket_name}_dhcp6_ia_pd{opt_idx}_prefix{idx}_length', '').strip()
         if prefix_len:
             prefix_str = f'{prefix_addr}/{prefix_len}' if '/' not in prefix_addr else prefix_addr
         else:
             prefix_str = prefix_addr
         pltime = _parse_lifetime(
-            env.get(f'{bucket_name}_dhcp6_ia_pd{ia_id}_prefix{idx}_pltime'),
+            env.get(f'{bucket_name}_dhcp6_ia_pd{opt_idx}_prefix{idx}_pltime'),
             INFINITY_LIFETIME,
         )
         vltime = _parse_lifetime(
-            env.get(f'{bucket_name}_dhcp6_ia_pd{ia_id}_prefix{idx}_vltime'),
+            env.get(f'{bucket_name}_dhcp6_ia_pd{opt_idx}_prefix{idx}_vltime'),
             INFINITY_LIFETIME,
         )
+        raw_iaid = env.get(f'{bucket_name}_dhcp6_ia_pd{opt_idx}_iaid', '')
+        ia_key = _normalize_iaid(raw_iaid) if raw_iaid else opt_idx
         target = pd_new if bucket_name == 'new' else pd_old
-        target.setdefault(ia_id, []).append(
+        target.setdefault(ia_key, []).append(
             {
                 'prefix': prefix_str,
                 'pltime': pltime,
