@@ -22,6 +22,12 @@ from ipaddress import ip_network
 
 from vyos.base import Warning
 from vyos.config import Config
+from vyos.ipv6_pool import STATE_FILE
+from vyos.ipv6_pool import expand_kea6_config
+from vyos.ipv6_pool import has_kea6_from_pool
+from vyos.ipv6_pool import notify_poold_reload
+from vyos.ipv6_pool import parse_suffix_and_prefixlen
+from vyos.ipv6_pool import read_json_file
 from vyos.kea import kea_fix_data_dir
 from vyos.kea import kea_test_config
 from vyos.template import render
@@ -109,18 +115,93 @@ def verify(dhcpv6):
         raise ConfigError('No DHCPv6 shared networks configured. At least '\
                           'one DHCPv6 shared network must be configured.')
 
-    # Inspect shared-network/subnet
+    # Inspect shared-network/subnet and dynamic from-pool entries
     subnets = []
     subnet_ids = []
     listen_ok = False
+    has_dynamic_pool = False
     for network, network_config in dhcpv6['shared_network_name'].items():
-        # A shared-network requires a subnet definition
-        if 'subnet' not in network_config:
+        # A shared-network requires a static subnet or dynamic from-pool definition
+        if 'subnet' not in network_config and 'from_pool' not in network_config:
             raise ConfigError(f'No DHCPv6 lease subnets configured for "{network}". '\
-                              'At least one lease subnet must be configured for '\
+                              'At least one lease subnet or from-pool must be configured for '\
                               'each shared network!')
 
-        for subnet, subnet_config in network_config['subnet'].items():
+        for pool_name, fp_config in network_config.get('from_pool', {}).items():
+            if 'subnet_id' not in fp_config:
+                raise ConfigError(
+                    f'Unique subnet ID not specified for from-pool "{pool_name}" in "{network}"'
+                )
+            if fp_config['subnet_id'] in subnet_ids:
+                raise ConfigError(
+                    f'Subnet ID for from-pool "{pool_name}" in "{network}" is not unique'
+                )
+            subnet_ids.append(fp_config['subnet_id'])
+
+            if 'interface' not in fp_config and 'pool_subnet_id' not in fp_config:
+                raise ConfigError(
+                    f'from-pool "{pool_name}" in "{network}" requires either "interface" or "pool-subnet-id"'
+                )
+
+            if 'range' in fp_config:
+                for num, range_config in fp_config['range'].items():
+                    if 'start' not in range_config or 'stop' not in range_config:
+                        raise ConfigError(
+                            f'Range "{num}" in from-pool "{pool_name}" requires both start and stop suffixes!'
+                        )
+                    try:
+                        start_int, _ = parse_suffix_and_prefixlen(range_config['start'], 64)
+                        stop_int, _ = parse_suffix_and_prefixlen(range_config['stop'], 64)
+                    except ValueError as err:
+                        raise ConfigError(
+                            f'Invalid suffix in range "{num}" of from-pool "{pool_name}": {err}'
+                        )
+                    if start_int > stop_int:
+                        raise ConfigError(
+                            f'Range stop suffix "{range_config["stop"]}" must be >= start suffix "{range_config["start"]}"'
+                        )
+
+            if 'prefix_delegation' in fp_config:
+                pd_cfg = fp_config['prefix_delegation']
+                if 'prefix_length' not in pd_cfg or 'delegated_length' not in pd_cfg:
+                    raise ConfigError(
+                        f'prefix-delegation in from-pool "{pool_name}" requires both prefix-length and delegated-length'
+                    )
+                if int(pd_cfg['prefix_length']) > int(pd_cfg['delegated_length']):
+                    raise ConfigError(
+                        f'prefix-delegation prefix-length in from-pool "{pool_name}" must be <= delegated-length'
+                    )
+
+            if 'static_mapping' in fp_config:
+                for mapping, mapping_config in fp_config['static_mapping'].items():
+                    if 'disable' in mapping_config:
+                        continue
+                    if 'mac' in mapping_config and 'duid' in mapping_config:
+                        raise ConfigError(
+                            f'Only one of MAC address or DUID may be set for static mapping "{mapping}" '
+                            f'in from-pool "{pool_name}"!'
+                        )
+                    if 'suffix' in mapping_config:
+                        if 'mac' not in mapping_config and 'duid' not in mapping_config:
+                            raise ConfigError(
+                                f'Either MAC address or DUID is required for static mapping "{mapping}" '
+                                f'in from-pool "{pool_name}"!'
+                            )
+                        raw_suffixes = mapping_config['suffix']
+                        suffix_list = [raw_suffixes] if isinstance(raw_suffixes, str) else list(raw_suffixes)
+                        for sfx in suffix_list:
+                            try:
+                                parse_suffix_and_prefixlen(sfx, 64)
+                            except ValueError as err:
+                                raise ConfigError(
+                                    f'Invalid suffix "{sfx}" in static mapping "{mapping}" '
+                                    f'of from-pool "{pool_name}": {err}'
+                                )
+
+            if 'disable' not in network_config:
+                has_dynamic_pool = True
+
+        for subnet, subnet_config in network_config.get('subnet', {}).items():
             if 'subnet_id' not in subnet_config:
                 raise ConfigError(f'Unique subnet ID not specified for subnet "{subnet}"')
 
@@ -285,7 +366,7 @@ def verify(dhcpv6):
                         if net.overlaps(net2):
                             raise ConfigError('DHCPv6 conflicting subnet ranges: {0} overlaps {1}'.format(net, net2))
 
-    if not listen_ok:
+    if not listen_ok and not has_dynamic_pool:
         raise ConfigError('None of the DHCPv6 subnets are connected to a subnet6 on '\
                           'this machine. At least one subnet6 must be connected such that '\
                           'DHCPv6 listens on an interface!')
@@ -298,8 +379,15 @@ def generate(dhcpv6):
     if not dhcpv6 or 'disable' in dhcpv6:
         return None
 
-    dhcpv6['lease_file'] = lease_file
-    dhcpv6['machine'] = os.uname().machine
+    pool_state = read_json_file(STATE_FILE, default={})
+    expanded, resolved_count = expand_kea6_config(
+        dhcpv6, pool_state, vrf=dhcpv6.get('vrf_context')
+    )
+    if resolved_count == 0 and has_kea6_from_pool(dhcpv6):
+        return None
+
+    expanded['lease_file'] = lease_file
+    expanded['machine'] = os.uname().machine
 
     kea_fix_data_dir(os.path.dirname(lease_file), user=user_group)
 
@@ -307,7 +395,7 @@ def generate(dhcpv6):
     if not os.path.exists(lease_file):
         write_file(lease_file, '', user=user_group, group='vyattacfg', mode=0o644)
 
-    render(config_file, 'dhcp-server/kea-dhcp6.conf.j2', dhcpv6, user=user_group, group=user_group)
+    render(config_file, 'dhcp-server/kea-dhcp6.conf.j2', expanded, user=user_group, group=user_group)
     return None
 
 def apply(dhcpv6):
@@ -324,6 +412,18 @@ def apply(dhcpv6):
         call(f'systemctl stop {service_name}')
         if os.path.exists(config_file):
             os.unlink(config_file)
+        notify_poold_reload()
+        return None
+
+    pool_state = read_json_file(STATE_FILE, default={})
+    _, resolved_count = expand_kea6_config(
+        dhcpv6, pool_state, vrf=dhcpv6.get('vrf_context')
+    )
+    if resolved_count == 0 and has_kea6_from_pool(dhcpv6):
+        call(f'systemctl stop {service_name}')
+        if os.path.exists(config_file):
+            os.unlink(config_file)
+        notify_poold_reload()
         return None
 
     result, output = kea_test_config('kea-dhcp6', config_file)
@@ -331,6 +431,7 @@ def apply(dhcpv6):
         raise ConfigError(f'Unexpected error with Kea configuration:\n{output}')
 
     call(f'systemctl restart {service_name}')
+    notify_poold_reload()
 
     return None
 

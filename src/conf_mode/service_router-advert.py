@@ -19,6 +19,10 @@ from ipaddress import IPv6Network
 
 from vyos.base import Warning
 from vyos.config import Config
+from vyos.ipv6_pool import STATE_FILE
+from vyos.ipv6_pool import expand_router_advert_config
+from vyos.ipv6_pool import notify_poold_reload
+from vyos.ipv6_pool import read_json_file
 from vyos.template import render
 from vyos.utils.process import call
 from vyos import ConfigError
@@ -65,6 +69,21 @@ def verify(rtradv):
                 if 'base_interface' in prefix_config and prefix != '::/64':
                     raise ConfigError('Prefix base-interface can only be used together with the wildcard prefix "::/64"')
 
+        if 'from_pool' in interface_config:
+            for pool_name, fp_config in interface_config['from_pool'].items():
+                valid_lifetime = fp_config.get('valid_lifetime', '86400')
+                if valid_lifetime == 'infinity':
+                    valid_lifetime = 4294967295
+
+                preferred_lifetime = fp_config.get('preferred_lifetime', '14400')
+                if preferred_lifetime == 'infinity':
+                    preferred_lifetime = 4294967295
+
+                if not (int(valid_lifetime) >= int(preferred_lifetime)):
+                    raise ConfigError(
+                        f'Pool "{pool_name}" valid-lifetime must be greater than or equal to preferred-lifetime'
+                    )
+
         if 'nat64prefix' in interface_config:
             nat64_supported_lengths = [32, 40, 48, 56, 64, 96]
             for prefix, prefix_config in interface_config['nat64prefix'].items():
@@ -98,7 +117,9 @@ def generate(rtradv):
     if not rtradv:
         return None
 
-    render(config_file, 'router-advert/radvd.conf.j2', rtradv, permission=0o644)
+    pool_state = read_json_file(STATE_FILE, default={})
+    expanded = expand_router_advert_config(rtradv, pool_state)
+    render(config_file, 'router-advert/radvd.conf.j2', expanded, permission=0o644)
     return None
 
 def apply(rtradv):
@@ -108,10 +129,11 @@ def apply(rtradv):
         call(f'systemctl stop {systemd_service}')
         if os.path.exists(config_file):
             os.unlink(config_file)
-
+        notify_poold_reload()
         return None
 
     call(f'systemctl reload-or-restart {systemd_service}')
+    notify_poold_reload()
 
     return None
 

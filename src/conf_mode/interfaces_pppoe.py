@@ -23,6 +23,7 @@ from vyos.configdict import is_vrf_changed
 from vyos.configdep import set_dependents
 from vyos.configdep import call_dependents
 from vyos.configverify import verify_authentication
+from vyos.configverify import verify_dhcpv6
 from vyos.configverify import verify_source_interface
 from vyos.configverify import verify_vrf
 from vyos.configverify import verify_mtu_ipv6
@@ -59,7 +60,6 @@ def get_config(config=None):
         'no-default-route',
         'authentication',
         'host-uniq',
-        'dhcpv6-options',
         'ipv6',
     ]:
         if is_node_changed(conf, base + [ifname, options]):
@@ -86,6 +86,7 @@ def verify(pppoe):
 
     verify_source_interface(pppoe)
     verify_authentication(pppoe)
+    verify_dhcpv6(pppoe)
     verify_vrf(pppoe)
     verify_mtu_ipv6(pppoe)
     verify_mirror_redirect(pppoe)

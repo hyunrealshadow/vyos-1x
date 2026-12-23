@@ -299,7 +299,8 @@ def has_address_configured(conf, intf):
     intfpath = ['interfaces', Section.get_config_path(intf)]
     if (conf.exists([intfpath, 'address']) or
         conf.exists([intfpath, 'ipv6', 'address', 'autoconf']) or
-        conf.exists([intfpath, 'ipv6', 'address', 'eui64'])):
+        conf.exists([intfpath, 'ipv6', 'address', 'eui64']) or
+        conf.exists([intfpath, 'ipv6', 'address', 'from-pool'])):
         ret = True
 
     conf.set_level(old_level)
@@ -588,6 +589,8 @@ def get_interface_dict(config, base, ifname='', recursive_defaults=True, with_pk
     if dhcp: dict.update({'dhcp_options_changed' : {}})
     dhcpv6 = is_node_changed(config, base + [ifname, 'dhcpv6-options'])
     if dhcpv6: dict.update({'dhcpv6_options_changed' : {}})
+    if is_node_changed(config, base + [ifname, 'ipv6', 'address', 'from-pool']):
+        dict.update({'from_pool_changed' : {}})
 
     # Some interfaces come with a source_interface which must also not be part
     # of any other bond or bridge interface as it is exclusively assigned as the
@@ -653,6 +656,8 @@ def get_interface_dict(config, base, ifname='', recursive_defaults=True, with_pk
         if dhcp: dict['vif'][vif].update({'dhcp_options_changed' : {}})
         dhcpv6 = is_node_changed(config, base + [ifname, 'vif', vif, 'dhcpv6-options'])
         if dhcpv6: dict['vif'][vif].update({'dhcpv6_options_changed' : {}})
+        if is_node_changed(config, base + [ifname, 'vif', vif, 'ipv6', 'address', 'from-pool']):
+            dict['vif'][vif].update({'from_pool_changed' : {}})
 
     for vif_s, vif_s_config in dict.get('vif_s', {}).items():
         dict['vif_s'][vif_s] = ConfigDict(vif_s_config)
@@ -687,6 +692,8 @@ def get_interface_dict(config, base, ifname='', recursive_defaults=True, with_pk
         if dhcp: dict['vif_s'][vif_s].update({'dhcp_options_changed' : {}})
         dhcpv6 = is_node_changed(config, base + [ifname, 'vif-s', vif_s, 'dhcpv6-options'])
         if dhcpv6: dict['vif_s'][vif_s].update({'dhcpv6_options_changed' : {}})
+        if is_node_changed(config, base + [ifname, 'vif-s', vif_s, 'ipv6', 'address', 'from-pool']):
+            dict['vif_s'][vif_s].update({'from_pool_changed' : {}})
 
         for vif_c, vif_c_config in vif_s_config.get('vif_c', {}).items():
             dict['vif_s'][vif_s]['vif_c'][vif_c] = ConfigDict(vif_c_config)
@@ -724,6 +731,8 @@ def get_interface_dict(config, base, ifname='', recursive_defaults=True, with_pk
             if dhcp: dict['vif_s'][vif_s]['vif_c'][vif_c].update({'dhcp_options_changed' : {}})
             dhcpv6 = is_node_changed(config, base + [ifname, 'vif-s', vif_s, 'vif-c', vif_c, 'dhcpv6-options'])
             if dhcpv6: dict['vif_s'][vif_s]['vif_c'][vif_c].update({'dhcpv6_options_changed' : {}})
+            if is_node_changed(config, base + [ifname, 'vif-s', vif_s, 'vif-c', vif_c, 'ipv6', 'address', 'from-pool']):
+                dict['vif_s'][vif_s]['vif_c'][vif_c].update({'from_pool_changed' : {}})
 
     # Check vif, vif-s/vif-c VLAN interfaces for removal
     dict = get_removed_vlans(config, base + [ifname], dict)

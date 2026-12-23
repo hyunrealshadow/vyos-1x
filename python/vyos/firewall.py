@@ -344,6 +344,13 @@ def parse_rule(rule_conf, hook, fw_name, rule_id, ip_name):
                         output.append(f'{ip_name} {prefix}addr {operator} @R_{group_name}')
                     elif ip_name == 'ip6':
                         output.append(f'{ip_name} {prefix}addr {operator} @R6_{group_name}')
+                elif 'ipv6_pool_group' in group:
+                    group_name = group['ipv6_pool_group']
+                    operator = ''
+                    if group_name[0] == "!":
+                        operator = '!='
+                        group_name = group_name[1:]
+                    output.append(f'{ip_name} {prefix}addr {operator} @IP6P_{group_name}')
                 if 'mac_group' in group:
                     group_name = group['mac_group']
                     operator = ''

@@ -42,6 +42,189 @@
     #include <include/generic-description.xml.i>
     #include <include/generic-interface.xml.i>
     #include <include/dhcp/option-v6.xml.i>
+    <tagNode name="from-pool">
+      <properties>
+        <help>Dynamic IPv6 DHCPv6 subnet derived from a named ipv6-pool</help>
+        <completionHelp>
+          <path>system ipv6-pool</path>
+        </completionHelp>
+        <constraint>
+          #include <include/constraint/alpha-numeric-hyphen-underscore-dot.xml.i>
+        </constraint>
+        <constraintErrorMessage>Pool name may only contain letters, numbers, dot, hyphen and underscore</constraintErrorMessage>
+        <valueHelp>
+          <format>txt</format>
+          <description>IPv6 prefix pool name</description>
+        </valueHelp>
+      </properties>
+      <children>
+        #include <include/dhcp/option-v6.xml.i>
+        #include <include/generic-interface.xml.i>
+        #include <include/dhcp/subnet-id.xml.i>
+        <leafNode name="pool-subnet-id">
+          <properties>
+            <help>Optional fixed subnet slot index within the pool when not reusing an interface subnet</help>
+            <valueHelp>
+              <format>u32:0-65535</format>
+              <description>Zero-based subnet index inside the pool prefix</description>
+            </valueHelp>
+            <constraint>
+              <validator name="numeric" argument="--range 0-65535"/>
+            </constraint>
+          </properties>
+        </leafNode>
+        <tagNode name="range">
+          <properties>
+            <help>Parameters setting suffix ranges for assigning IPv6 addresses</help>
+            <constraint>
+              #include <include/constraint/alpha-numeric-hyphen-underscore-dot.xml.i>
+            </constraint>
+            <constraintErrorMessage>Invalid range name, may only be alphanumeric, dot and hyphen</constraintErrorMessage>
+          </properties>
+          <children>
+            #include <include/dhcp/option-v6.xml.i>
+            <leafNode name="start">
+              <properties>
+                <help>First IPv6 host suffix in range (e.g. ::1000)</help>
+                <valueHelp>
+                  <format>ipv6</format>
+                  <description>IPv6 host suffix</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="ipv6-address"/>
+                </constraint>
+              </properties>
+            </leafNode>
+            <leafNode name="stop">
+              <properties>
+                <help>Last IPv6 host suffix in range (e.g. ::2000)</help>
+                <valueHelp>
+                  <format>ipv6</format>
+                  <description>IPv6 host suffix</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="ipv6-address"/>
+                </constraint>
+              </properties>
+            </leafNode>
+          </children>
+        </tagNode>
+        <node name="lease-time">
+          <properties>
+            <help>Parameters relating to the lease time</help>
+          </properties>
+          <children>
+            <leafNode name="default">
+              <properties>
+                <help>Default time (in seconds) that will be assigned to a lease</help>
+                <valueHelp>
+                  <format>u32:1-4294967295</format>
+                  <description>DHCPv6 valid lifetime</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 1-4294967295"/>
+                </constraint>
+              </properties>
+            </leafNode>
+            <leafNode name="maximum">
+              <properties>
+                <help>Maximum time (in seconds) that will be assigned to a lease</help>
+                <valueHelp>
+                  <format>u32:1-4294967295</format>
+                  <description>Maximum lease time in seconds</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 1-4294967295"/>
+                </constraint>
+              </properties>
+            </leafNode>
+            <leafNode name="minimum">
+              <properties>
+                <help>Minimum time (in seconds) that will be assigned to a lease</help>
+                <valueHelp>
+                  <format>u32:1-4294967295</format>
+                  <description>Minimum lease time in seconds</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 1-4294967295"/>
+                </constraint>
+              </properties>
+            </leafNode>
+          </children>
+        </node>
+        <node name="prefix-delegation">
+          <properties>
+            <help>Downstream IPv6 prefix delegation carved dynamically from this pool</help>
+          </properties>
+          <children>
+            <leafNode name="prefix-length">
+              <properties>
+                <help>Length in bits of parent block carved from the pool (e.g. 62)</help>
+                <valueHelp>
+                  <format>u32:32-64</format>
+                  <description>Parent prefix length (32-64)</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 32-64"/>
+                </constraint>
+              </properties>
+            </leafNode>
+            <leafNode name="delegated-length">
+              <properties>
+                <help>Length in bits of prefixes delegated to downstream clients (e.g. 64)</help>
+                <valueHelp>
+                  <format>u32:32-96</format>
+                  <description>Delegated prefix length (32-96)</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 32-96"/>
+                </constraint>
+              </properties>
+            </leafNode>
+            <leafNode name="pool-subnet-id">
+              <properties>
+                <help>Optional fixed subnet slot index within the pool for this delegated block</help>
+                <valueHelp>
+                  <format>u32:0-65535</format>
+                  <description>Zero-based block index inside the pool prefix</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 0-65535"/>
+                </constraint>
+              </properties>
+            </leafNode>
+          </children>
+        </node>
+        <tagNode name="static-mapping">
+          <properties>
+            <help>Hostname for static mapping reservation</help>
+            <constraint>
+              <validator name="fqdn"/>
+            </constraint>
+            <constraintErrorMessage>Invalid static mapping hostname</constraintErrorMessage>
+          </properties>
+          <children>
+            #include <include/dhcp/option-v6.xml.i>
+            #include <include/generic-disable-node.xml.i>
+            #include <include/interface/mac.xml.i>
+            #include <include/interface/duid.xml.i>
+            <leafNode name="suffix">
+              <properties>
+                <help>Client IPv6 host suffix combined with the dynamic subnet (e.g. ::88)</help>
+                <valueHelp>
+                  <format>ipv6</format>
+                  <description>IPv6 host suffix</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="ipv6-address"/>
+                </constraint>
+                <multi/>
+              </properties>
+            </leafNode>
+          </children>
+        </tagNode>
+      </children>
+    </tagNode>
     <tagNode name="subnet">
       <properties>
         <help>IPv6 DHCP subnet for this shared network</help>

@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<interfaceDefinition>
+  <node name="show">
+    <children>
+      <node name="ipv6">
+        <children>
+          <node name="pool">
+            <properties>
+              <help>Show named IPv6 prefix pool status</help>
+            </properties>
+            <command>${vyos_op_scripts_dir}/ipv6_pool.py show_pools</command>
+            <children>
+              <tagNode name="name">
+                <properties>
+                  <help>Show status for a specific IPv6 prefix pool</help>
+                  <completionHelp>
+                    <path>system ipv6-pool</path>
+                  </completionHelp>
+                </properties>
+                <command>${vyos_op_scripts_dir}/ipv6_pool.py show_pools --name $5</command>
+              </tagNode>
+              <node name="used">
+                <properties>
+                  <help>Show subnets allocated from IPv6 prefix pools</help>
+                </properties>
+                <command>${vyos_op_scripts_dir}/ipv6_pool.py show_used</command>
+                <children>
+                  <tagNode name="name">
+                    <properties>
+                      <help>Show subnets allocated from a specific IPv6 prefix pool</help>
+                      <completionHelp>
+                        <path>system ipv6-pool</path>
+                      </completionHelp>
+                    </properties>
+                    <command>${vyos_op_scripts_dir}/ipv6_pool.py show_used --name $6</command>
+                  </tagNode>
+                </children>
+              </node>
+            </children>
+          </node>
+        </children>
+      </node>
+    </children>
+  </node>
+</interfaceDefinition>

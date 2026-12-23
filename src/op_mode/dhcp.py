@@ -649,13 +649,27 @@ def show_client_leases(raw: bool, family: ArgFamily, interface: typing.Optional[
         return _get_formatted_client_leases(lease_data)
 
 
+def _dhcpv6_client_service(interface: str) -> str:
+    from vyos.ifconfig import Section
+    from vyos.ipv6_pool import uses_dhcpv6_pool
+
+    interface_path = Section.get_config_path(interface)
+    base_path = ['interfaces'] + interface_path.split()
+    iface_conf = config.get_config_dict(
+        base_path, key_mangling=('-', '_'), get_first_key=True
+    )
+    if uses_dhcpv6_pool(iface_conf):
+        return f'dhcpcd-pd@{interface}.service'
+    return f'dhcp6c@{interface}.service'
+
+
 @_verify_client
 def renew_client_lease(raw: bool, family: ArgFamily, interface: str):
     if not raw:
         v = 'v6' if family == 'inet6' else ''
         print(f'Restarting DHCP{v} client on interface {interface}...')
     if family == 'inet6':
-        call(f'systemctl restart dhcp6c@{interface}.service')
+        call(f'systemctl restart {_dhcpv6_client_service(interface)}')
     else:
         call(f'systemctl restart dhclient@{interface}.service')
 
@@ -666,7 +680,7 @@ def release_client_lease(raw: bool, family: ArgFamily, interface: str):
         v = 'v6' if family == 'inet6' else ''
         print(f'Release DHCP{v} client on interface {interface}...')
     if family == 'inet6':
-        call(f'systemctl stop dhcp6c@{interface}.service')
+        call(f'systemctl stop {_dhcpv6_client_service(interface)}')
     else:
         call(f'systemctl stop dhclient@{interface}.service')
 

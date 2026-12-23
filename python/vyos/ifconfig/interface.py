@@ -476,6 +476,10 @@ class Interface(Control):
         # remove interface from conntrack VRF interface map
         self._del_interface_from_ct_iface_map()
 
+        # release any IPv6 pool slots held by this interface
+        from vyos.ipv6_pool import notify_poold_reload
+        notify_poold_reload()
+
         # Some interfaces - mainly veth pairs - should be properly de-configured
         # but not deleted. Deleting one veth pair member will delete the other,
         # we need need a way to skip the deletion.
@@ -1756,9 +1760,16 @@ class Interface(Control):
     def set_dhcpv6(self, enable: bool, vrf_changed: bool=False):
         """
         Enable/Disable DHCPv6 client on a given interface.
+        Uses dhcpcd-pd@<ifname>.service when any PD instance targets a named
+        ipv6-pool, otherwise falls back to legacy dhcp6c@<ifname>.service.
         """
         if enable not in [True, False]:
             raise ValueError()
+
+        from vyos.ipv6_pool import DHCPCD_PD_DIR
+        from vyos.ipv6_pool import DHCPCD_PD_HOOK
+        from vyos.ipv6_pool import atomic_write_json
+        from vyos.ipv6_pool import uses_dhcpv6_pool
 
         config_base = directories['dhcp6_client_dir']
         config_file = f'{config_base}/dhcp6c.{self.ifname}.conf'
@@ -1766,12 +1777,62 @@ class Interface(Control):
         systemd_override_file = f'/run/systemd/system/dhcp6c@{self.ifname}.service.d/10-override.conf'
         systemd_service = f'dhcp6c@{self.ifname}.service'
 
+        dhcpcd_dir = directories.get('dhcpcd_pd_dir', DHCPCD_PD_DIR)
+        dhcpcd_conf = f'{dhcpcd_dir}/dhcpcd-pd.{self.ifname}.conf'
+        dhcpcd_meta = f'{dhcpcd_dir}/dhcpcd-pd.{self.ifname}.meta.json'
+        dhcpcd_override = f'/run/systemd/system/dhcpcd-pd@{self.ifname}.service.d/10-override.conf'
+        dhcpcd_service = f'dhcpcd-pd@{self.ifname}.service'
+
         # Rendered client configuration files require additional settings
         config = deepcopy(self.config)
         config['dhcp6_client_dir'] = directories['dhcp6_client_dir']
         config['dhcp6_script_file'] = script_file
+        config['dhcpcd_pd_dir'] = dhcpcd_dir
+        config['dhcpcd_pd_hook'] = DHCPCD_PD_HOOK
+
+        netns = self.config['netns'] if 'netns' in self.config else None
 
         if enable and 'disable' not in config:
+            if uses_dhcpv6_pool(config):
+                # Ensure legacy dhcp6c is stopped when switching to pool mode
+                stop_systemd_unit(systemd_service, netns=netns)
+                for file in [config_file, script_file, systemd_override_file]:
+                    if os.path.isfile(file):
+                        os.remove(file)
+
+                pd_meta = {}
+                for pd_id, pd_cfg in (dict_search('dhcpv6_options.pd', config) or {}).items():
+                    if isinstance(pd_cfg, dict) and pd_cfg.get('pool'):
+                        pd_meta[str(pd_id)] = {
+                            'pool': pd_cfg['pool'],
+                            'pool_prefix_length': int(pd_cfg.get('pool_prefix_length', 64)),
+                        }
+                meta = {
+                    'ifname': self.ifname,
+                    'vrf': config.get('vrf'),
+                    'no_request_dns': dict_search('dhcpv6_options.no_request_dns', config) is not None,
+                    'no_request_domain_name': dict_search('dhcpv6_options.no_request_domain_name', config) is not None,
+                    'pd': pd_meta,
+                }
+
+                render(dhcpcd_override, 'dhcp-client/dhcpcd-pd.override.conf.j2', config)
+                render(dhcpcd_conf, 'dhcp-client/dhcpcd-pd.conf.j2', config)
+                atomic_write_json(dhcpcd_meta, meta, mode=0o644)
+
+                self._cmdl(['systemctl', 'daemon-reload'])
+
+                if (vrf_changed or
+                    ('dhcpv6_options_changed' in self.config) or
+                    (not is_systemd_service_active(dhcpcd_service, netns=netns))):
+                    return self._popen(f'systemctl restart {dhcpcd_service}')
+                return None
+
+            # Legacy wide-dhcpv6-client mode: stop dhcpcd-pd if previously active
+            stop_systemd_unit(dhcpcd_service, netns=netns)
+            for file in [dhcpcd_conf, dhcpcd_meta, dhcpcd_override]:
+                if os.path.isfile(file):
+                    os.remove(file)
+
             render(systemd_override_file, 'dhcp-client/ipv6.override.conf.j2', config)
             render(config_file, 'dhcp-client/ipv6.j2', config)
             render(script_file, 'dhcp-client/dhcp6c-script.j2', config, permission=0o755)
@@ -1779,7 +1840,6 @@ class Interface(Control):
             # Reload systemd unit definitions as some options are dynamically generated
             self._cmdl(['systemctl', 'daemon-reload'])
 
-            netns = self.config['netns'] if 'netns' in self.config else None
             # We must ignore any return codes. This is required to enable
             # DHCPv6-PD for interfaces which are yet not up and running.
             if (vrf_changed or
@@ -1787,12 +1847,12 @@ class Interface(Control):
                 (not is_systemd_service_active(systemd_service, netns=netns))):
                 return self._popen(f'systemctl restart {systemd_service}')
         else:
-            netns = self.config['netns'] if 'netns' in self.config else None
             stop_systemd_unit(systemd_service, netns=netns)
-            if os.path.isfile(config_file):
-                os.remove(config_file)
-            if os.path.isfile(script_file):
-                os.remove(script_file)
+            stop_systemd_unit(dhcpcd_service, netns=netns)
+            for file in [config_file, script_file, systemd_override_file,
+                         dhcpcd_conf, dhcpcd_meta, dhcpcd_override]:
+                if os.path.isfile(file):
+                    os.remove(file)
 
         return None
 
@@ -2218,6 +2278,12 @@ class Interface(Control):
         if tmp:
             for addr in tmp:
                 self.add_ipv6_eui64_address(addr)
+
+        # Notify IPv6 pool daemon if from-pool addresses are configured or changed
+        if (dict_search('ipv6.address.from_pool', config) is not None or
+                'from_pool_changed' in config):
+            from vyos.ipv6_pool import notify_poold_reload
+            notify_poold_reload()
 
         # Configure IPv6 base time in milliseconds - has default value
         tmp = dict_search('ipv6.base_reachable_time', config)

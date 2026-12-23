@@ -34,6 +34,8 @@ directories = {
   'api_templates': f'{base_dir}/services/api/graphql/session/templates/',
   'isc_dhclient_dir' : '/run/dhclient',
   'dhcp6_client_dir' : '/run/dhcp6c',
+  'dhcpcd_pd_dir' : '/run/dhcpcd-pd',
+  'ipv6_pool_dir' : '/run/vyos-ipv6-pool',
   'vyos_configdir' : '/opt/vyatta/config',
   'completion_dir' : f'{base_dir}/completion',
   'ca_certificates' : '/usr/local/share/ca-certificates/vyos',

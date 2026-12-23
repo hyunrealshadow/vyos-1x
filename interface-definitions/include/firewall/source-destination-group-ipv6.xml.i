@@ -20,6 +20,14 @@
         </completionHelp>
       </properties>
     </leafNode>
+    <leafNode name="ipv6-pool-group">
+      <properties>
+        <help>Dynamic group derived from named ipv6-pool(s)</help>
+        <completionHelp>
+          <path>firewall group ipv6-pool-group</path>
+        </completionHelp>
+      </properties>
+    </leafNode>
     #include <include/firewall/mac-group.xml.i>
     #include <include/firewall/domain-group.xml.i>
     #include <include/firewall/port-group.xml.i>

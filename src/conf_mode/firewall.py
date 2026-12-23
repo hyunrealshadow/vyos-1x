@@ -29,6 +29,11 @@ from vyos.ethtool import Ethtool
 from vyos.firewall import fqdn_config_parse
 from vyos.firewall import parse_weekdays
 from vyos.geoip import geoip_refresh, geoip_update
+from vyos.ipv6_pool import STATE_FILE
+from vyos.ipv6_pool import notify_poold_reload
+from vyos.ipv6_pool import parse_suffix_and_prefixlen
+from vyos.ipv6_pool import populate_firewall_pool_groups
+from vyos.ipv6_pool import read_json_file
 from vyos.template import render
 from vyos.utils.convert import human_to_seconds
 from vyos.utils.dict import dict_search
@@ -59,6 +64,7 @@ valid_groups = [
     'port_group',
     'interface_group',
     'remote_group',
+    'ipv6_pool_group',
     ## Added for group usage in bridge firewall
     'ipv4_address_group',
     'ipv6_address_group',
@@ -426,8 +432,8 @@ def verify_rule(firewall, family, hook, priority, rule_id, rule_conf):
                     raise ConfigError(f'{rule_num}mac-address must be defined when using mac-address-mask')
 
             if 'group' in side_conf:
-                if len({'address_group', 'network_group', 'domain_group', 'remote_group'} & set(side_conf['group'])) > 1:
-                    raise ConfigError(f'{rule_num}Only one address-group, network-group, remote-group or domain-group can be specified')
+                if len({'address_group', 'network_group', 'domain_group', 'remote_group', 'ipv6_pool_group'} & set(side_conf['group'])) > 1:
+                    raise ConfigError(f'{rule_num}Only one address-group, network-group, remote-group, ipv6-pool-group or domain-group can be specified')
 
                 for group in valid_groups:
                     if group in side_conf['group']:
@@ -447,7 +453,7 @@ def verify_rule(firewall, family, hook, priority, rule_id, rule_conf):
 
                         error_group = fw_group.replace("_", "-")
 
-                        if group in ['address_group', 'network_group', 'domain_group', 'remote_group']:
+                        if group in ['address_group', 'network_group', 'domain_group', 'remote_group', 'ipv6_pool_group']:
                             types = [t for t in ['address', 'fqdn', 'geoip'] if t in side_conf]
                             if types:
                                 raise ConfigError(f'{rule_num}{error_group} and {types[0]} cannot both be defined')
@@ -598,6 +604,33 @@ def verify(firewall):
                             'between 60 seconds and 4 weeks'
                         )
 
+        if 'ipv6_pool_group' in firewall['group']:
+            for group_name, group in firewall['group']['ipv6_pool_group'].items():
+                pools = group.get('pool') or {}
+                if not pools:
+                    raise ConfigError(
+                        f'ipv6-pool-group "{group_name}" must reference at least one pool'
+                    )
+                for pool_name, pcfg in pools.items():
+                    if not isinstance(pcfg, dict):
+                        continue
+                    if 'suffix' in pcfg:
+                        if 'interface' not in pcfg and 'subnet_id' not in pcfg:
+                            raise ConfigError(
+                                f'ipv6-pool-group "{group_name}" pool "{pool_name}": '
+                                '"suffix" requires either "interface" or "subnet-id"'
+                            )
+                        raw_suffixes = pcfg['suffix']
+                        suffix_list = [raw_suffixes] if isinstance(raw_suffixes, str) else list(raw_suffixes)
+                        for sfx in suffix_list:
+                            try:
+                                parse_suffix_and_prefixlen(sfx, 64)
+                            except ValueError as err:
+                                raise ConfigError(
+                                    f'Invalid suffix "{sfx}" in ipv6-pool-group "{group_name}" '
+                                    f'pool "{pool_name}": {err}'
+                                )
+
     offload_chains_v4 = set()
     offload_chains_v6 = set()
 
@@ -723,6 +756,8 @@ def verify(firewall):
     return None
 
 def generate(firewall):
+    pool_state = read_json_file(STATE_FILE, default={})
+    populate_firewall_pool_groups(firewall, pool_state)
     render(nftables_conf, 'firewall/nftables.j2', firewall)
     render(sysctl_file, 'firewall/sysctl-firewall.conf.j2', firewall)
 
@@ -810,6 +845,9 @@ def apply(firewall):
         if firewall['geoip_updated'] or not geoip_refresh():
             print('Updating GeoIP. Please wait...')
             geoip_update(firewall=firewall, policy=firewall['policy'])
+
+    if dict_search_args(firewall, 'group', 'ipv6_pool_group'):
+        notify_poold_reload()
 
     return None
 

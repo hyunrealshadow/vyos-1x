@@ -1,0 +1,17 @@
+[Unit]
+Description=dhcpcd DHCPv6-PD client on %i
+Documentation=man:dhcpcd(8) man:dhcpcd.conf(5)
+StartLimitIntervalSec=0
+After=vyos-router.service vyos-ipv6-poold.service
+ConditionPathExists=/run/dhcpcd-pd/dhcpcd-pd.%i.conf
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dhcpcd -B -6 -f /run/dhcpcd-pd/dhcpcd-pd.%i.conf %i
+Restart=always
+RestartSec=10
+RuntimeDirectory=dhcpcd-pd
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

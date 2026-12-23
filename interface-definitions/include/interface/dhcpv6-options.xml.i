@@ -48,6 +48,35 @@
           </properties>
           <defaultValue>64</defaultValue>
         </leafNode>
+        <leafNode name="pool">
+          <properties>
+            <help>Insert delegated IPv6 prefix into a named ipv6-pool (uses dhcpcd-pd)</help>
+            <completionHelp>
+              <path>system ipv6-pool</path>
+            </completionHelp>
+            <constraint>
+              #include <include/constraint/alpha-numeric-hyphen-underscore-dot.xml.i>
+            </constraint>
+            <constraintErrorMessage>Pool name may only contain letters, numbers, dot, hyphen and underscore</constraintErrorMessage>
+            <valueHelp>
+              <format>txt</format>
+              <description>IPv6 prefix pool name</description>
+            </valueHelp>
+          </properties>
+        </leafNode>
+        <leafNode name="pool-prefix-length">
+          <properties>
+            <help>Default subnet prefix length when auto-creating the target pool</help>
+            <valueHelp>
+              <format>u32:32-128</format>
+              <description>Subnet prefix length (default: 64)</description>
+            </valueHelp>
+            <constraint>
+              <validator name="numeric" argument="--range 32-128"/>
+            </constraint>
+          </properties>
+          <defaultValue>64</defaultValue>
+        </leafNode>
         <tagNode name="interface">
           <properties>
             <help>Delegate IPv6 prefix from provider to this interface</help>

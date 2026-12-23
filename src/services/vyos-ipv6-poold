@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+#
+# Copyright VyOS maintainers and contributors <maintainers@vyos.io>
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License version 2 or later as
+# published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""VyOS IPv6 prefix pool manager daemon."""
+
+import json
+import os
+import select
+import signal
+import socket
+import sys
+import syslog
+import time
+
+from vyos.configquery import ConfigTreeQuery
+from vyos.ipv6_pool import CONTROL_SOCKET
+from vyos.ipv6_pool import DEFAULT_PREFIX_LENGTH
+from vyos.ipv6_pool import PERSIST_SLOTS_FILE
+from vyos.ipv6_pool import PoolPrefix
+from vyos.ipv6_pool import STATE_DIR
+from vyos.ipv6_pool import STATE_FILE
+from vyos.ipv6_pool import PoolStateMachine
+from vyos.ipv6_pool import SystemApplier
+from vyos.ipv6_pool import atomic_write_json
+from vyos.ipv6_pool import build_nft_pool_group_commands
+from vyos.ipv6_pool import collect_pool_config
+from vyos.ipv6_pool import expand_kea6_config
+from vyos.ipv6_pool import expand_router_advert_config
+from vyos.ipv6_pool import has_kea6_from_pool
+from vyos.ipv6_pool import has_router_advert_from_pool
+from vyos.ipv6_pool import read_json_file
+from vyos.kea import kea_fix_data_dir
+from vyos.kea import kea_test_config
+from vyos.template import render_to_string
+from vyos.utils.boot import boot_configuration_complete
+from vyos.utils.commit import commit_in_progress2
+from vyos.utils.file import read_file
+from vyos.utils.file import write_file
+from vyos.utils.process import call
+from vyos.utils.process import cmdl
+from vyos.utils.process import run
+
+RECONCILE_INTERVAL = 5.0
+
+running = True
+
+
+def _signal_handler(signo, _frame):
+    global running
+    running = False
+    syslog.syslog(syslog.LOG_INFO, f'Received signal {signal.Signals(signo).name}, shutting down...')
+
+
+def _load_initial_state():
+    persisted_slots = {}
+    raw_slots = read_json_file(PERSIST_SLOTS_FILE, default={})
+    if isinstance(raw_slots, dict):
+        for key, val in raw_slots.items():
+            try:
+                persisted_slots[str(key)] = int(val)
+            except (TypeError, ValueError):
+                continue
+
+    prev_state = read_json_file(STATE_FILE, default={})
+    dynamic_prefixes = {}
+    for pool_name, pool_data in (prev_state.get('pools') or {}).items():
+        if not isinstance(pool_data, dict):
+            continue
+        entries = []
+        for item in pool_data.get('prefixes') or []:
+            if not isinstance(item, dict) or item.get('source') == 'static':
+                continue
+            try:
+                entries.append(PoolPrefix.from_dict(item))
+            except Exception:
+                continue
+        if entries:
+            dynamic_prefixes[pool_name] = entries
+
+    managed_addrs = {
+        iface: set(addrs)
+        for iface, addrs in (prev_state.get('managed_addrs') or {}).items()
+        if isinstance(addrs, list)
+    }
+    managed_routes = {
+        (item['prefix'], item.get('vrf'))
+        for item in (prev_state.get('managed_routes') or [])
+        if isinstance(item, dict) and item.get('prefix')
+    }
+
+    machine = PoolStateMachine(
+        dynamic_prefixes=dynamic_prefixes,
+        persisted_slots=persisted_slots,
+    )
+    applier = SystemApplier(
+        managed_addrs=managed_addrs,
+        managed_routes=managed_routes,
+    )
+    return machine, applier
+
+
+def _persist_slots(slots: dict[str, int], prev_slots: dict[str, int]) -> dict[str, int]:
+    if slots == prev_slots:
+        return prev_slots
+    try:
+        config_dir = os.path.dirname(PERSIST_SLOTS_FILE)
+        if os.path.isdir(config_dir) and os.access(config_dir, os.W_OK):
+            atomic_write_json(PERSIST_SLOTS_FILE, slots, mode=0o644)
+            return dict(slots)
+    except OSError as err:
+        syslog.syslog(syslog.LOG_WARNING, f'Could not persist slots to {PERSIST_SLOTS_FILE}: {err}')
+    return prev_slots
+
+
+def _reload_config(machine: PoolStateMachine) -> None:
+    try:
+        conf = ConfigTreeQuery()
+        specs, requests = collect_pool_config(conf)
+        machine.set_specs(specs)
+        machine.set_requests(requests)
+    except Exception as err:
+        syslog.syslog(syslog.LOG_ERR, f'Failed to reload IPv6 pool configuration: {err}')
+
+
+RADVD_CONFIG_FILE = '/run/radvd/radvd.conf'
+_last_nft_script = ''
+
+
+def _nft_valid_sets() -> list[tuple[str, str]]:
+    try:
+        sets_json = cmdl(['nft', '--json', 'list', 'sets'])
+        sets_obj = json.loads(sets_json)
+        valid = []
+        for obj in sets_obj.get('nftables', []):
+            if 'set' in obj:
+                s = obj['set']
+                valid.append((f"{s['family']} {s['table']}", s['name']))
+        return valid
+    except Exception:
+        return []
+
+
+def _reconcile_firewall_pool_groups(snap: dict) -> None:
+    global _last_nft_script
+    try:
+        conf = ConfigTreeQuery()
+        if not conf.exists(['firewall', 'group', 'ipv6-pool-group']):
+            _last_nft_script = ''
+            return
+        fw_cfg = conf.get_config_dict(
+            ['firewall'],
+            key_mangling=('-', '_'),
+            get_first_key=True,
+            no_tag_node_value_mangle=True,
+        ) or {}
+        script = build_nft_pool_group_commands(fw_cfg, snap, _nft_valid_sets())
+        if not script or script == _last_nft_script:
+            return
+        rc = run('nft --file -', input=script)
+        if rc == 0:
+            _last_nft_script = script
+            syslog.syslog(syslog.LOG_INFO, 'Reconciled firewall IPv6 pool-group sets')
+        else:
+            syslog.syslog(syslog.LOG_ERR, f'Failed to update firewall IPv6 pool-group sets (rc={rc})')
+    except Exception as err:
+        syslog.syslog(syslog.LOG_ERR, f'Failed to reconcile firewall IPv6 pool-group sets: {err}')
+
+
+def _reconcile_router_advert(snap: dict) -> None:
+    try:
+        conf = ConfigTreeQuery()
+        if not conf.exists(['service', 'router-advert']):
+            return
+        rtradv = conf.get_config_dict(
+            ['service', 'router-advert'],
+            key_mangling=('-', '_'),
+            get_first_key=True,
+            with_recursive_defaults=True,
+        ) or {}
+        if not has_router_advert_from_pool(rtradv):
+            return
+
+        expanded = expand_router_advert_config(rtradv, snap)
+        rendered = render_to_string('router-advert/radvd.conf.j2', expanded)
+        existing = read_file(RADVD_CONFIG_FILE, defaultonfailure=None)
+        if existing == rendered:
+            return
+
+        write_file(RADVD_CONFIG_FILE, rendered, mode=0o644)
+        call('systemctl reload-or-restart radvd.service')
+        syslog.syslog(syslog.LOG_INFO, 'Reconciled radvd configuration from IPv6 pools')
+    except Exception as err:
+        syslog.syslog(syslog.LOG_ERR, f'Failed to reconcile radvd from IPv6 pools: {err}')
+
+
+def _reconcile_kea_dhcp6(snap: dict) -> None:
+    try:
+        conf = ConfigTreeQuery()
+        contexts = [(None, ['service', 'dhcpv6-server'])]
+        vrf_cfg = conf.get_config_dict(
+            ['vrf', 'name'],
+            key_mangling=('-', '_'),
+            get_first_key=True,
+            no_tag_node_value_mangle=True,
+        ) or {}
+        for vrf_name in vrf_cfg.keys():
+            contexts.append((vrf_name, ['vrf', 'name', vrf_name, 'service', 'dhcpv6-server']))
+
+        for vrf_name, base in contexts:
+            if not conf.exists(base):
+                continue
+            dhcpv6 = conf.get_config_dict(
+                base,
+                key_mangling=('-', '_'),
+                get_first_key=True,
+                no_tag_node_value_mangle=True,
+                with_recursive_defaults=True,
+            ) or {}
+            if not dhcpv6 or 'disable' in dhcpv6 or not has_kea6_from_pool(dhcpv6):
+                continue
+
+            if vrf_name:
+                cfg_file = f'/run/kea/kea-{vrf_name}-dhcp6.conf'
+                lease_file = f'/config/dhcp/dhcp6-{vrf_name}-leases.csv'
+                svc_name = f'isc-kea-dhcp6-server@{vrf_name}.service'
+                dhcpv6['vrf_context'] = vrf_name
+            else:
+                cfg_file = '/run/kea/kea-dhcp6.conf'
+                lease_file = '/config/dhcp/dhcp6-leases.csv'
+                svc_name = 'isc-kea-dhcp6-server.service'
+
+            expanded, resolved_count = expand_kea6_config(dhcpv6, snap, vrf=vrf_name)
+            if resolved_count == 0:
+                call(f'systemctl stop {svc_name}')
+                if os.path.exists(cfg_file):
+                    os.unlink(cfg_file)
+                continue
+
+            expanded['lease_file'] = lease_file
+            expanded['machine'] = os.uname().machine
+            kea_fix_data_dir(os.path.dirname(lease_file), user='_kea')
+            if not os.path.exists(lease_file):
+                write_file(lease_file, '', user='_kea', group='vyattacfg', mode=0o644)
+
+            rendered = render_to_string('dhcp-server/kea-dhcp6.conf.j2', expanded)
+            existing = read_file(cfg_file, defaultonfailure=None)
+            if existing == rendered:
+                continue
+
+            tmp_file = f'{cfg_file}.tmp'
+            write_file(tmp_file, rendered, user='_kea', group='_kea', mode=0o644)
+            ok, err_msg = kea_test_config('kea-dhcp6', tmp_file)
+            if not ok:
+                try:
+                    os.unlink(tmp_file)
+                except OSError:
+                    pass
+                syslog.syslog(
+                    syslog.LOG_ERR,
+                    f'Kea DHCPv6 config check failed for {svc_name}: {err_msg}',
+                )
+                continue
+
+            os.replace(tmp_file, cfg_file)
+            call(f'systemctl restart {svc_name}')
+            syslog.syslog(syslog.LOG_INFO, f'Reconciled {svc_name} configuration from IPv6 pools')
+    except Exception as err:
+        syslog.syslog(syslog.LOG_ERR, f'Failed to reconcile Kea DHCPv6 from IPv6 pools: {err}')
+
+
+def _apply_and_save(
+    machine: PoolStateMachine,
+    applier: SystemApplier,
+    last_saved_slots: dict[str, int],
+) -> tuple[dict, dict[str, int]]:
+    now = time.time()
+    machine.gc_expired(now=now)
+
+    def _mac_lookup(ifname: str):
+        path = f'/sys/class/net/{ifname}/address'
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    allocations, unreachable_routes, warnings = machine.compute_allocations(
+        now=now,
+        mac_lookup=_mac_lookup,
+    )
+    for warn in warnings:
+        syslog.syslog(syslog.LOG_WARNING, warn)
+
+    errors = applier.reconcile(allocations, unreachable_routes)
+    for err in errors:
+        syslog.syslog(syslog.LOG_ERR, err)
+
+    snap = machine.snapshot(
+        now=now,
+        mac_lookup=_mac_lookup,
+        managed_addrs=applier.managed_addrs,
+        managed_routes=applier.managed_routes,
+    )
+    try:
+        atomic_write_json(STATE_FILE, snap, mode=0o644)
+    except OSError as err:
+        syslog.syslog(syslog.LOG_ERR, f'Failed to write state file {STATE_FILE}: {err}')
+
+    last_saved_slots = _persist_slots(machine.persisted_slots, last_saved_slots)
+    if not commit_in_progress2():
+        _reconcile_router_advert(snap)
+        _reconcile_kea_dhcp6(snap)
+        _reconcile_firewall_pool_groups(snap)
+    return snap, last_saved_slots
+
+
+def _handle_request(
+    req: dict,
+    machine: PoolStateMachine,
+    applier: SystemApplier,
+    last_saved_slots: dict[str, int],
+) -> tuple[dict, dict[str, int]]:
+    action = req.get('action')
+    payload = req.get('payload') or {}
+
+    if action == 'ping':
+        return {'ok': True, 'status': 'alive'}, last_saved_slots
+
+    if action == 'get_state':
+        snap = read_json_file(STATE_FILE, default={})
+        if not snap:
+            snap = machine.snapshot(
+                managed_addrs=applier.managed_addrs,
+                managed_routes=applier.managed_routes,
+            )
+        return {'ok': True, 'state': snap}, last_saved_slots
+
+    if action == 'reload_config':
+        _reload_config(machine)
+        snap, last_saved_slots = _apply_and_save(machine, applier, last_saved_slots)
+        return {'ok': True, 'pools': sorted(snap.get('pools', {}).keys())}, last_saved_slots
+
+    if action == 'pd_event':
+        pool_name = payload.get('pool')
+        source = payload.get('source')
+        reason = payload.get('reason', '')
+        prefixes = payload.get('prefixes') or []
+        vrf = payload.get('vrf')
+        default_plen = int(payload.get('pool_prefix_length') or DEFAULT_PREFIX_LENGTH)
+        if not pool_name or not source:
+            return {'ok': False, 'error': 'Missing pool or source'}, last_saved_slots
+        changed = machine.apply_pd_event(
+            pool_name=str(pool_name),
+            source=str(source),
+            reason=str(reason),
+            prefixes=list(prefixes),
+            vrf=vrf,
+            default_prefix_len=default_plen,
+        )
+        syslog.syslog(
+            syslog.LOG_INFO,
+            f'PD event pool={pool_name} source={source} reason={reason} '
+            f'prefixes={[p.get("prefix") for p in prefixes]} changed={changed}',
+        )
+        _, last_saved_slots = _apply_and_save(machine, applier, last_saved_slots)
+        return {'ok': True, 'changed': changed}, last_saved_slots
+
+    return {'ok': False, 'error': f'Unknown action: {action}'}, last_saved_slots
+
+
+def main() -> int:
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    syslog.openlog(ident='vyos-ipv6-poold', logoption=syslog.LOG_PID, facility=syslog.LOG_DAEMON)
+    syslog.syslog(syslog.LOG_INFO, 'VyOS IPv6 prefix pool daemon started.')
+
+    signal.signal(signal.SIGTERM, _signal_handler)
+    signal.signal(signal.SIGINT, _signal_handler)
+
+    machine, applier = _load_initial_state()
+    last_saved_slots = dict(machine.persisted_slots)
+    config_loaded = False
+
+    if os.path.exists(CONTROL_SOCKET):
+        try:
+            os.unlink(CONTROL_SOCKET)
+        except OSError:
+            pass
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(CONTROL_SOCKET)
+    os.chmod(CONTROL_SOCKET, 0o660)
+    server.listen(16)
+    server.setblocking(False)
+
+    next_reconcile = time.monotonic()
+
+    try:
+        while running:
+            now_mono = time.monotonic()
+            if not config_loaded and boot_configuration_complete():
+                _reload_config(machine)
+                _, last_saved_slots = _apply_and_save(machine, applier, last_saved_slots)
+                config_loaded = True
+                next_reconcile = now_mono + RECONCILE_INTERVAL
+
+            wait_time = max(0.2, min(1.0, next_reconcile - now_mono))
+            rlist, _, _ = select.select([server], [], [], wait_time)
+
+            if rlist:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    continue
+                with conn:
+                    conn.settimeout(5.0)
+                    chunks = []
+                    while True:
+                        try:
+                            data = conn.recv(65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        chunks.append(data)
+                        if b'\n' in data:
+                            break
+                    raw = b''.join(chunks).decode('utf-8', errors='replace').strip()
+                    if not raw:
+                        continue
+                    try:
+                        req = json.loads(raw)
+                        resp, last_saved_slots = _handle_request(
+                            req, machine, applier, last_saved_slots
+                        )
+                    except Exception as err:
+                        syslog.syslog(syslog.LOG_ERR, f'RPC handling error: {err}')
+                        resp = {'ok': False, 'error': str(err)}
+                    try:
+                        conn.sendall((json.dumps(resp) + '\n').encode('utf-8'))
+                    except OSError:
+                        pass
+
+            now_mono = time.monotonic()
+            if now_mono >= next_reconcile:
+                next_reconcile = now_mono + RECONCILE_INTERVAL
+                if config_loaded and not commit_in_progress2():
+                    if machine.gc_expired():
+                        _, last_saved_slots = _apply_and_save(
+                            machine, applier, last_saved_slots
+                        )
+    finally:
+        server.close()
+        try:
+            os.unlink(CONTROL_SOCKET)
+        except OSError:
+            pass
+        syslog.syslog(syslog.LOG_INFO, 'VyOS IPv6 prefix pool daemon stopped.')
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,24 @@
+[Unit]
+Description=VyOS IPv6 prefix pool daemon
+
+# Without this option, lots of default dependencies are added,
+# among them network.target, which creates a dependency cycle
+DefaultDependencies=no
+
+After=systemd-remount-fs.service vyos-router.service
+
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/libexec/vyos/services/vyos-ipv6-poold
+Type=simple
+
+SyslogIdentifier=vyos-ipv6-poold
+SyslogFacility=daemon
+
+Restart=on-failure
+RestartSec=2
+
+User=root
+Group=vyattacfg
+
+[Install]
+WantedBy=vyos.target

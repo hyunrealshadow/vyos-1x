@@ -96,6 +96,9 @@ def verify_mtu_ipv6(config):
             tmp = dict_search('ipv6.address.eui64', config)
             if tmp != None: raise ConfigError(error_msg)
 
+            tmp = dict_search('ipv6.address.from_pool', config)
+            if tmp != None: raise ConfigError(error_msg)
+
             tmp = dict_search('ipv6.address.interface_identifier', config)
             if tmp != None: raise ConfigError(error_msg)
 
@@ -251,6 +254,38 @@ def verify_address(config):
         bridge_name = next(iter(config['is_bridge_member']))
         raise ConfigError(f'Cannot assign address to interface "{interface}" '
                           f'as it is a member of bridge "{bridge_name}"!')
+    verify_ipv6_from_pool(config)
+
+def verify_ipv6_from_pool(config):
+    """Validate ipv6 address from-pool settings on an interface."""
+    from vyos.ipv6_pool import parse_suffix_and_prefixlen
+
+    from_pool = dict_search('ipv6.address.from_pool', config)
+    if not from_pool:
+        return
+
+    for pool_name, fp_cfg in from_pool.items():
+        if not isinstance(fp_cfg, dict):
+            continue
+        if 'eui64' in fp_cfg and 'address' in fp_cfg:
+            raise ConfigError(
+                f'Options "eui64" and "address" are mutually exclusive under '
+                f'from-pool "{pool_name}"!'
+            )
+        plen = fp_cfg.get('prefix_length')
+        if 'eui64' in fp_cfg and plen is not None and int(plen) != 64:
+            raise ConfigError(
+                f'Option "eui64" under from-pool "{pool_name}" requires prefix-length 64!'
+            )
+        if 'address' in fp_cfg:
+            default_plen = int(plen) if plen is not None else 64
+            try:
+                parse_suffix_and_prefixlen(fp_cfg['address'], default_plen)
+            except ValueError as err:
+                raise ConfigError(
+                    f'Invalid suffix address "{fp_cfg["address"]}" under '
+                    f'from-pool "{pool_name}": {err}'
+                )
 
 def verify_bridge_delete(config):
     """
@@ -375,15 +410,41 @@ def verify_dhcpv6(config):
                               'are mutually exclusive!')
 
         # It is not allowed to have duplicate SLA-IDs as those identify an
-        # assigned IPv6 subnet from a delegated prefix
-        for pd in (dict_search('dhcpv6_options.pd', config) or []):
+        # assigned IPv6 subnet from a delegated prefix.
+        # Pool-based PD (dhcpcd-pd) and legacy interface-based PD (dhcp6c)
+        # cannot be mixed on the same interface.
+        pd_dict = dict_search('dhcpv6_options.pd', config) or {}
+        has_pool_mode = False
+        has_legacy_mode = False
+        for pd, pd_cfg in (pd_dict.items() if isinstance(pd_dict, dict) else []):
+            if not isinstance(pd_cfg, dict):
+                continue
+            pool_name = pd_cfg.get('pool')
+            interfaces = pd_cfg.get('interface')
+
+            if pool_name and interfaces:
+                raise ConfigError(
+                    f'DHCPv6-PD {pd}: "pool" and "interface" are mutually exclusive!'
+                )
+            if not pool_name and not interfaces:
+                raise ConfigError(
+                    'DHCPv6-PD requires either an "interface" or a "pool" where '
+                    'to assign the delegated prefix!'
+                )
+
+            if pool_name:
+                has_pool_mode = True
+                pd_len = int(pd_cfg.get('length', 64))
+                pool_plen = int(pd_cfg.get('pool_prefix_length', 64))
+                if pool_plen < pd_len:
+                    raise ConfigError(
+                        f'DHCPv6-PD {pd}: pool-prefix-length ({pool_plen}) must be '
+                        f'greater than or equal to requested prefix length ({pd_len})!'
+                    )
+                continue
+
+            has_legacy_mode = True
             sla_ids = []
-            interfaces = dict_search(f'dhcpv6_options.pd.{pd}.interface', config)
-
-            if not interfaces:
-                raise ConfigError('DHCPv6-PD requires an interface where to assign '
-                                  'the delegated prefix!')
-
             for count, interface in enumerate(interfaces):
                 if 'sla_id' in interfaces[interface]:
                     sla_ids.append(interfaces[interface]['sla_id'])
@@ -395,6 +456,12 @@ def verify_dhcpv6(config):
             if duplicates:
                 raise ConfigError('Site-Level Aggregation Identifier (SLA-ID) '
                                   'must be unique per prefix-delegation!')
+
+        if has_pool_mode and has_legacy_mode:
+            raise ConfigError(
+                'Cannot mix pool-based (dhcpcd-pd) and legacy interface-based '
+                '(dhcp6c) DHCPv6-PD instances on the same interface!'
+            )
 
 def verify_vlan_config(config):
     """

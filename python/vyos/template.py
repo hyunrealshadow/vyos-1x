@@ -859,6 +859,13 @@ def conntrack_rule(rule_conf, rule_id, action, ipv6=False):
                         operator = '!='
                         group_name = group_name[1:]
                     output.append(f'{ip_prefix} {prefix}addr {operator} @N{def_suffix}_{group_name}')
+                elif 'ipv6_pool_group' in group:
+                    group_name = group['ipv6_pool_group']
+                    operator = ''
+                    if group_name[0] == '!':
+                        operator = '!='
+                        group_name = group_name[1:]
+                    output.append(f'{ip_prefix} {prefix}addr {operator} @IP6P_{group_name}')
                 if 'port_group' in group:
                     group_name = group['port_group']
 

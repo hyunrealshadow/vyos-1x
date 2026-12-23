@@ -1,0 +1,70 @@
+<?xml version="1.0"?>
+<interfaceDefinition>
+  <node name="system">
+    <children>
+      <tagNode name="ipv6-pool" owner="${vyos_conf_scripts_dir}/system_ipv6_pool.py">
+        <properties>
+          <help>Named IPv6 prefix pool for dynamic and static delegation</help>
+          <!-- Before interfaces (320+) so pool policy is loaded first -->
+          <priority>295</priority>
+          <constraint>
+            #include <include/constraint/alpha-numeric-hyphen-underscore-dot.xml.i>
+          </constraint>
+          <constraintErrorMessage>Pool name may only contain letters, numbers, dot, hyphen and underscore</constraintErrorMessage>
+          <valueHelp>
+            <format>txt</format>
+            <description>IPv6 prefix pool name</description>
+          </valueHelp>
+        </properties>
+        <children>
+          #include <include/generic-description.xml.i>
+          <leafNode name="prefix">
+            <properties>
+              <help>Static IPv6 prefix included in this pool (e.g. ULA /48)</help>
+              <valueHelp>
+                <format>ipv6net</format>
+                <description>IPv6 prefix and length</description>
+              </valueHelp>
+              <constraint>
+                <validator name="ipv6-prefix"/>
+              </constraint>
+              <multi/>
+            </properties>
+          </leafNode>
+          <leafNode name="prefix-length">
+            <properties>
+              <help>Default subnet prefix length carved from this pool</help>
+              <valueHelp>
+                <format>u32:32-128</format>
+                <description>Subnet prefix length (default: 64)</description>
+              </valueHelp>
+              <constraint>
+                <validator name="numeric" argument="--range 32-128"/>
+              </constraint>
+            </properties>
+            <defaultValue>64</defaultValue>
+          </leafNode>
+          <leafNode name="deprecate-old-prefix">
+            <properties>
+              <help>Seconds to keep replaced dynamic prefixes deprecated before removal (0 disables)</help>
+              <valueHelp>
+                <format>u32:0-86400</format>
+                <description>Deprecation grace period in seconds (default: 1800)</description>
+              </valueHelp>
+              <constraint>
+                <validator name="numeric" argument="--range 0-86400"/>
+              </constraint>
+            </properties>
+            <defaultValue>1800</defaultValue>
+          </leafNode>
+          <leafNode name="no-unreachable-route">
+            <properties>
+              <help>Do not install an unreachable anti-loop route for active prefixes in this pool</help>
+              <valueless/>
+            </properties>
+          </leafNode>
+        </children>
+      </tagNode>
+    </children>
+  </node>
+</interfaceDefinition>

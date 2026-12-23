@@ -1,0 +1,10 @@
+{% set vrf_command = 'ip vrf exec ' ~ vrf ~ ' ' if vrf is vyos_defined else '' %}
+[Unit]
+ConditionPathExists={{ dhcpcd_pd_dir }}/dhcpcd-pd.%i.conf
+{% if ifname.startswith('pppoe') %}
+After=ppp@{{ ifname }}.service
+{% endif %}
+
+[Service]
+ExecStart=
+ExecStart={{ vrf_command }}/usr/sbin/dhcpcd -B -6 -f {{ dhcpcd_pd_dir }}/dhcpcd-pd.{{ ifname }}.conf {{ ifname }}
