@@ -542,6 +542,13 @@ class TestFirewallPoolGroups(unittest.TestCase):
                     address='::1/64',
                     interface='eth1',
                 ),
+                AllocationRequest(
+                    consumer_id='kea-pd:LAN:wan-pd',
+                    pool_name='wan-pd',
+                    prefix_length=62,
+                    interface='eth1',
+                    kind='kea-pd',
+                ),
             ],
         )
         sm.apply_pd_event(

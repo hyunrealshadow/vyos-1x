@@ -1594,6 +1594,10 @@ def resolve_firewall_pool_group_elements(
                     continue
                 if alloc.get('deprecated') and not include_deprecated:
                     continue
+                # When selecting an interface's subnet, ignore downstream Kea PD
+                # blocks that merely listen on that same interface.
+                if iface and subnet_id is None and alloc.get('kind') == 'kea-pd':
+                    continue
                 if iface and alloc.get('interface') != iface:
                     continue
                 if subnet_id is not None:
