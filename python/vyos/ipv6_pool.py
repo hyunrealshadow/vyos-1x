@@ -20,7 +20,6 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict
 from dataclasses import dataclass
-from dataclasses import field
 from ipaddress import IPv6Address
 from ipaddress import IPv6Network
 import json
