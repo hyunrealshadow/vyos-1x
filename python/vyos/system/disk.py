@@ -305,3 +305,25 @@ def disks_size() -> dict[str, int]:
         if device['type'] == 'disk':
             disks_size.update({device['name']: device['size']})
     return disks_size
+
+
+def parttable_create_service_disk(drive_path: str) -> str:
+    """Wipe a drive and create a single GPT Linux partition for `/srv`."""
+    disk_cleanup(drive_path)
+    run(f'sgdisk -n1:0:0 -t1:8300 -c1:vyos-srv {drive_path}')
+    sync()
+    run(f'partx -u {drive_path}')
+    partitions: list[str] = partition_list(drive_path)
+    if not partitions:
+        raise RuntimeError(f'Failed to detect created partition on {drive_path}')
+    return partitions[0]
+
+
+def filesystem_create_service_disk(partition: str, label: str = 'vyos-srv') -> str:
+    """Format a service disk partition as ext4 and return its filesystem UUID."""
+    run(f'mkfs.ext4 -F -L {label} {partition}')
+    sync()
+    uuid = cmdl(['blkid', '-s', 'UUID', '-o', 'value', partition]).strip()
+    if not uuid:
+        raise RuntimeError(f'Failed to read UUID of formatted partition {partition}')
+    return uuid

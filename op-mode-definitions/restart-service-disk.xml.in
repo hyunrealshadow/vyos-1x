@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<interfaceDefinition>
+  <node name="restart">
+    <children>
+      <node name="service-disk">
+        <properties>
+          <help>Reload /srv/systemd units and reconcile service disk services</help>
+        </properties>
+        <command>${vyos_op_scripts_dir}/service_disk.py restart_systemd</command>
+        <children>
+          <tagNode name="unit">
+            <properties>
+              <help>Restart a specific managed unit from /srv/systemd</help>
+              <completionHelp>
+                <script>${vyos_completion_dir}/list_service_disk_units.py</script>
+              </completionHelp>
+            </properties>
+            <command>${vyos_op_scripts_dir}/service_disk.py restart_unit --unit "$4"</command>
+          </tagNode>
+        </children>
+      </node>
+    </children>
+  </node>
+</interfaceDefinition>

@@ -23,7 +23,7 @@ import subprocess
 from pathlib import Path
 from tabulate import tabulate
 
-from vyos.defaults import directories
+from vyos.service_disk import get_active_podman_storage_dir
 from vyos.utils.process import cmdl
 from vyos.utils.process import rc_cmd
 from vyos.utils.process import run
@@ -46,7 +46,7 @@ def clean_layer(name: str) -> int:
 
         # Remove the overlay ID directory
         shutil.rmtree(layer_dir, ignore_errors=True)
-    storage_dir = Path(directories['podman_storage'])
+    storage_dir = Path(get_active_podman_storage_dir())
     overlay_root = storage_dir / "overlay"
     containers = storage_dir / "overlay-containers/containers.json"
     unit = f"vyos-container-{name}.service"

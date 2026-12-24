@@ -1,0 +1,161 @@
+<?xml version="1.0"?>
+<interfaceDefinition>
+  <node name="system">
+    <children>
+      <node name="storage">
+        <properties>
+          <help>Persistent storage configuration</help>
+        </properties>
+        <children>
+          <node name="service-disk" owner="${vyos_conf_scripts_dir}/system_storage.py">
+            <properties>
+              <help>Dedicated service disk mounted at /srv</help>
+              <!-- Mount /srv early, well before container (450) and services -->
+              <priority>105</priority>
+            </properties>
+            <children>
+              <leafNode name="uuid">
+                <properties>
+                  <help>Filesystem UUID of the service disk partition</help>
+                  <valueHelp>
+                    <format>txt</format>
+                    <description>Filesystem UUID (from blkid)</description>
+                  </valueHelp>
+                  <constraint>
+                    <regex>[0-9a-fA-F-]+</regex>
+                  </constraint>
+                  <constraintErrorMessage>UUID may only contain hexadecimal digits and hyphens</constraintErrorMessage>
+                </properties>
+              </leafNode>
+              <leafNode name="label">
+                <properties>
+                  <help>Filesystem LABEL of the service disk partition</help>
+                  <valueHelp>
+                    <format>txt</format>
+                    <description>Filesystem label (from blkid)</description>
+                  </valueHelp>
+                  <constraint>
+                    <regex>[a-zA-Z0-9._-]+</regex>
+                  </constraint>
+                  <constraintErrorMessage>Label may only contain letters, numbers, dot, underscore, and hyphen</constraintErrorMessage>
+                </properties>
+              </leafNode>
+              <leafNode name="partuuid">
+                <properties>
+                  <help>GPT PARTUUID of the service disk partition</help>
+                  <valueHelp>
+                    <format>txt</format>
+                    <description>Partition UUID (from blkid)</description>
+                  </valueHelp>
+                  <constraint>
+                    <regex>[0-9a-fA-F-]+</regex>
+                  </constraint>
+                  <constraintErrorMessage>PARTUUID may only contain hexadecimal digits and hyphens</constraintErrorMessage>
+                </properties>
+              </leafNode>
+              <leafNode name="fs-type">
+                <properties>
+                  <help>Filesystem type of the service disk partition</help>
+                  <completionHelp>
+                    <list>auto ext4 xfs btrfs</list>
+                  </completionHelp>
+                  <valueHelp>
+                    <format>auto</format>
+                    <description>Auto-detect filesystem type</description>
+                  </valueHelp>
+                  <valueHelp>
+                    <format>ext4</format>
+                    <description>ext4 filesystem</description>
+                  </valueHelp>
+                  <valueHelp>
+                    <format>xfs</format>
+                    <description>XFS filesystem</description>
+                  </valueHelp>
+                  <valueHelp>
+                    <format>btrfs</format>
+                    <description>Btrfs filesystem</description>
+                  </valueHelp>
+                  <constraint>
+                    <regex>(auto|ext4|xfs|btrfs)</regex>
+                  </constraint>
+                </properties>
+                <defaultValue>auto</defaultValue>
+              </leafNode>
+              <leafNode name="options">
+                <properties>
+                  <help>Mount options (nofail and device timeout are always enforced)</help>
+                  <valueHelp>
+                    <format>txt</format>
+                    <description>Comma-separated mount options</description>
+                  </valueHelp>
+                  <constraint>
+                    <regex>[a-zA-Z0-9_,=.:/-]+</regex>
+                  </constraint>
+                </properties>
+                <defaultValue>defaults,noatime</defaultValue>
+              </leafNode>
+              <leafNode name="container-storage">
+                <properties>
+                  <help>Store Podman container images and overlay storage in /srv/containers</help>
+                  <valueless/>
+                </properties>
+              </leafNode>
+              <node name="systemd">
+                <properties>
+                  <help>Manage systemd units located in /srv/systemd</help>
+                </properties>
+                <children>
+                  <leafNode name="auto-load">
+                    <properties>
+                      <help>Automatically load and start systemd units found in /srv/systemd</help>
+                      <valueless/>
+                    </properties>
+                  </leafNode>
+                  <leafNode name="exclude">
+                    <properties>
+                      <help>Systemd unit filename in /srv/systemd to exclude from loading</help>
+                      <valueHelp>
+                        <format>txt</format>
+                        <description>Unit filename (e.g. debug.service)</description>
+                      </valueHelp>
+                      <constraint>
+                        <regex>[a-zA-Z0-9@_.:-]+\.(service|timer|socket|path|target)</regex>
+                      </constraint>
+                      <multi/>
+                    </properties>
+                  </leafNode>
+                  <leafNode name="unit">
+                    <properties>
+                      <help>Explicit systemd unit filename in /srv/systemd to start</help>
+                      <valueHelp>
+                        <format>txt</format>
+                        <description>Unit filename (e.g. sing-box.service, ddns.timer)</description>
+                      </valueHelp>
+                      <constraint>
+                        <regex>[a-zA-Z0-9@_.:-]+\.(service|timer|socket|path|target)</regex>
+                      </constraint>
+                      <multi/>
+                    </properties>
+                  </leafNode>
+                  <leafNode name="before-router">
+                    <properties>
+                      <help>Service-disk unit allowed to start before vyos-router finishes</help>
+                      <valueHelp>
+                        <format>txt</format>
+                        <description>Unit filename without After=vyos-router.service</description>
+                      </valueHelp>
+                      <constraint>
+                        <regex>[a-zA-Z0-9@_.:-]+\.(service|timer|socket|path|target)</regex>
+                      </constraint>
+                      <multi/>
+                    </properties>
+                  </leafNode>
+                </children>
+              </node>
+            </children>
+          </node>
+        </children>
+      </node>
+    </children>
+  </node>
+</interfaceDefinition>

@@ -27,6 +27,10 @@ from vyos.configdict import is_node_changed
 from vyos.configverify import verify_vrf
 from vyos.defaults import directories
 from vyos.defaults import podman_mount_program
+from vyos.service_disk import SERVICE_DISK_MOUNTPOINT
+from vyos.service_disk import get_podman_storage_dir
+from vyos.service_disk import is_path_mounted
+from vyos.service_disk import storage_on_overlayfs as _service_disk_storage_on_overlayfs
 from vyos.container import get_container_host_ifname
 from vyos.container import restart_network
 from vyos.utils.configfs import delete_cli_node
@@ -67,15 +71,11 @@ def network_exists(name):
     return bool(c)
 
 
-def storage_on_overlayfs() -> bool:
+def storage_on_overlayfs(storage_path=None) -> bool:
     """podman refuses native overlay on top of overlayfs, which is the case
     on live boot where there is no persistence partition. Only then is
     fuse-overlayfs required as mount_program (T5003)."""
-    path = os.path.realpath(directories['podman_storage'])
-    mounts = {p.mountpoint: p.fstype for p in psutil.disk_partitions(all=True)}
-    while path not in mounts and path != '/':
-        path = os.path.dirname(path)
-    return mounts.get(path) == 'overlay'
+    return _service_disk_storage_on_overlayfs(storage_path or directories['podman_storage'])
 
 
 # Common functions
@@ -632,8 +632,11 @@ def generate(container):
     # graphroot on the root overlayfs and caches the failure in the shared
     # runroot. Our containers then fall back to fuse-overlayfs, which sticks
     # to the storage for good (T9817).
-    storage = {}
-    if storage_on_overlayfs():
+    graphroot = get_podman_storage_dir()
+    if graphroot.startswith(f'{SERVICE_DISK_MOUNTPOINT}/') and is_path_mounted(SERVICE_DISK_MOUNTPOINT):
+        os.makedirs(graphroot, exist_ok=True)
+    storage = {'graphroot': graphroot}
+    if storage_on_overlayfs(graphroot):
         storage['storage_mount_program'] = podman_mount_program
     render(config_storage, 'container/storage.conf.j2', storage)
 
@@ -663,7 +666,17 @@ def generate(container):
             file_path = os.path.join(quadlet_unit_path, f'vyos-container-{name}.container')
             quadlet_opts = generate_quadlet_options(name, container_config, host_ident, network_config)
             restart = container_config['restart']
-            render(file_path, 'container/quadlet-unit.j2', {'name': name, 'opts': quadlet_opts, 'restart': restart})
+            uses_srv = graphroot.startswith(f'{SERVICE_DISK_MOUNTPOINT}/')
+            if not uses_srv and 'volume' in container_config:
+                for vol_config in container_config['volume'].values():
+                    svol = str(vol_config.get('source', ''))
+                    if svol == SERVICE_DISK_MOUNTPOINT or svol.startswith(f'{SERVICE_DISK_MOUNTPOINT}/'):
+                        uses_srv = True
+                        break
+            tmpl_data = {'name': name, 'opts': quadlet_opts, 'restart': restart}
+            if uses_srv:
+                tmpl_data['requires_mounts_for'] = [SERVICE_DISK_MOUNTPOINT]
+            render(file_path, 'container/quadlet-unit.j2', tmpl_data)
 
     return None
 

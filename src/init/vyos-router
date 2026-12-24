@@ -651,6 +651,10 @@ start ()
 
     disabled migrate || migrate_bootfile || overall_status=1
 
+    # Pre-mount /srv service disk early (after encrypted config unlock and
+    # config migration, before container.py / load_bootfile)
+    ${vyos_libexec_dir}/vyos-service-disk.py --boot-mount "$BOOTFILE" || log_failure_msg "could not pre-mount service disk"
+
     # config.boot is only guaranteed to exist/be current from this point on
     # (tmpfs mount + encrypted config unlock + syntax migration have all
     # already happened above) - hw-id based interface naming must be
@@ -742,6 +746,8 @@ start ()
     systemctl start vyos-netlinkd.service
     # Start IPv6 prefix pool daemon
     systemctl start vyos-ipv6-poold.service
+    # Start deferred /srv/systemd units (non-blocking to avoid deadlock)
+    ${vyos_libexec_dir}/vyos-service-disk.py --start-units "$BOOTFILE" || log_failure_msg "could not start service-disk units"
 }
 
 stop()

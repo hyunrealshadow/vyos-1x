@@ -613,6 +613,78 @@ def configure_serial_console(config_file: str, console_type: str) -> None:
     with open(config_file, 'w') as f:
         f.write(config.to_string())
 
+
+def configure_service_disk(config_file: str,
+                           uuid: str,
+                           container_storage: bool = True) -> None:
+    """Write `system storage service-disk` configuration into target config.boot."""
+    base = ['system', 'storage', 'service-disk']
+    config_string = read_file(config_file)
+    config = ConfigTree(config_string)
+    config.set(base + ['uuid'], value=uuid, replace=True)
+    config.set(base + ['fs-type'], value='ext4', replace=True)
+    config.set(base + ['systemd', 'auto-load'])
+    if container_storage:
+        config.set(base + ['container-storage'])
+
+    with open(config_file, 'w') as f:
+        f.write(config.to_string())
+
+
+def ask_service_disk(disks_available: dict[str, int],
+                     used_disks: set[str]) -> Union[dict, None]:
+    """Optionally format an unused disk as the dedicated `/srv` service disk."""
+    candidates = {
+        name: size for name, size in disks_available.items()
+        if name not in used_disks
+    }
+    if not candidates:
+        return None
+
+    if not ask_yes_no(
+        'Would you like to configure an additional disk as the service disk (/srv)?',
+        default=False,
+    ):
+        return None
+
+    def format_selection(disk_name: str) -> str:
+        return f'{disk_name}\t({bytes_to_gb(candidates[disk_name])} GB)'
+
+    selected = select_entry(
+        list(candidates),
+        'Available disks for service disk (/srv):',
+        'Select disk for /srv:',
+        format_selection,
+    )
+    if not ask_yes_no(
+        f'All data on {selected} will be ERASED and formatted as ext4 for /srv. Continue?',
+        default=False,
+    ):
+        return None
+
+    use_container_storage = ask_yes_no(
+        'Store Podman container images and overlay storage in /srv/containers?',
+        default=True,
+    )
+
+    print(f'Creating service disk partition on {selected}')
+    part_path = disk.parttable_create_service_disk(selected)
+    print(f'Formatting {part_path} as ext4 (label: vyos-srv)')
+    uuid = disk.filesystem_create_service_disk(part_path, label='vyos-srv')
+
+    tmp_mnt = '/mnt/vyos-srv-init'
+    Path(tmp_mnt).mkdir(mode=0o755, parents=True, exist_ok=True)
+    try:
+        disk.partition_mount(part_path, tmp_mnt)
+        from vyos.service_disk import ensure_srv_skeleton
+        ensure_srv_skeleton(tmp_mnt)
+    finally:
+        disk.partition_umount(path=tmp_mnt)
+        disk.wait_for_umount(tmp_mnt)
+        rmtree(tmp_mnt, ignore_errors=True)
+
+    return {'uuid': uuid, 'container_storage': use_container_storage}
+
 def validate_signature(file_path: str, sign_type: str) -> None:
     """Validate a file by signature and delete a signature file
 
@@ -1003,6 +1075,17 @@ def install_image() -> None:
                                  user_password)
         configure_serial_console(f'{target_config_dir}/config.boot',
                                  console_type)
+        if is_raid_install(install_target):
+            used_disks = {d.name for d in install_target.disks}
+        else:
+            used_disks = {install_target.name}
+        service_disk_cfg = ask_service_disk(disks, used_disks)
+        if service_disk_cfg:
+            configure_service_disk(
+                f'{target_config_dir}/config.boot',
+                service_disk_cfg['uuid'],
+                container_storage=service_disk_cfg['container_storage'],
+            )
         Path(f'{target_config_dir}/.vyatta_config').touch()
 
         # create a persistence.conf

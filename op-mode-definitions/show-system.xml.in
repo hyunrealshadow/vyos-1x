@@ -257,12 +257,20 @@
             </properties>
             <command>vtysh -c "show daemons"</command>
           </leafNode>
-          <leafNode name="storage">
+          <node name="storage">
             <properties>
               <help>Show filesystem usage</help>
             </properties>
             <command>${vyos_op_scripts_dir}/storage.py show</command>
-          </leafNode>
+            <children>
+              <leafNode name="service-disk">
+                <properties>
+                  <help>Show dedicated service disk (/srv) status and managed systemd units</help>
+                </properties>
+                <command>${vyos_op_scripts_dir}/service_disk.py show</command>
+              </leafNode>
+            </children>
+          </node>
           <leafNode name="updates">
             <properties>
               <help>Show system available updates</help>
