@@ -10,6 +10,7 @@ Type=simple
 ExecStart=/usr/sbin/dhcpcd -B -6 -f /run/dhcpcd-pd/dhcpcd-pd.%i.conf %i
 Restart=always
 RestartSec=10
+TimeoutStopSec=5
 RuntimeDirectory=dhcpcd-pd
 RuntimeDirectoryPreserve=yes
 
