@@ -23,8 +23,11 @@ def add_system_image(location: str):
     pass
 def delete_system_image(name: str):
     pass
+def configure(commands: list[dict], save: typing.Optional[bool]):
+    pass
 
 mutations = {'save_config_file': save_config_file,
              'load_config_file': load_config_file,
              'add_system_image': add_system_image,
-             'delete_system_image': delete_system_image}
+             'delete_system_image': delete_system_image,
+             'configure': configure}

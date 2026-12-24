@@ -15,6 +15,7 @@
 
 import os
 import json
+import threading
 
 from ariadne import convert_camel_case_to_snake
 
@@ -27,6 +28,8 @@ from api.graphql.libs.op_mode import load_op_mode_as_module, split_compound_op_m
 from api.graphql.libs.op_mode import normalize_output
 
 op_mode_include_file = os.path.join(directories['data'], 'op-mode-standardized.json')
+
+_config_lock = threading.Lock()
 
 
 def get_config_dict(
@@ -113,6 +116,52 @@ class Session:
             session.commit()
         except Exception as error:
             raise error
+
+    def configure(self):
+        session = self._session
+        data = self._data
+        commands = data.get('commands')
+
+        if not isinstance(commands, list) or not commands:
+            raise ValueError('commands must be a non-empty list')
+
+        validated = []
+        for idx, cmd in enumerate(commands):
+            if not isinstance(cmd, dict):
+                raise ValueError(f'commands[{idx}] must be an object')
+            op = cmd.get('op')
+            if op not in ('set', 'delete', 'comment'):
+                raise ValueError(f"commands[{idx}]: '{op}' is not a valid operation")
+            path = cmd.get('path')
+            if not isinstance(path, list) or not path or not all(isinstance(p, str) for p in path):
+                raise ValueError(f'commands[{idx}]: path must be a non-empty list of strings')
+            value = cmd.get('value', '')
+            if value is None:
+                value = ''
+            if not isinstance(value, str):
+                raise ValueError(f'commands[{idx}]: value must be a string')
+            validated.append((op, path, value))
+
+        with _config_lock:
+            try:
+                for op, path, value in validated:
+                    if op == 'set':
+                        session.set(path, value=value)
+                    elif op == 'delete':
+                        session.delete(path, value=value)
+                    elif op == 'comment':
+                        session.comment(path, value=value)
+
+                out = session.commit()
+                if data.get('save'):
+                    session.save_config('/config/config.boot')
+                return out
+            except Exception:
+                try:
+                    session.discard()
+                except Exception:
+                    pass
+                raise
 
     def show(self):
         session = self._session
