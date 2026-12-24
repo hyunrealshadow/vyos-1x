@@ -705,6 +705,50 @@ class TestFirewallPoolGroups(unittest.TestCase):
         self.assertIn('flush set ip6 vyos_filter IP6P_EMPTY', script)
         self.assertNotIn('add element ip6 vyos_filter IP6P_EMPTY', script)
 
+    @unittest.skipIf(jinja2 is None, 'jinja2 is not installed')
+    def test_kea_dhcp6_global_option_data_combinations(self):
+        import json
+
+        tmpl_dir = os.path.join(
+            os.path.dirname(__file__), '..', '..', 'data', 'templates', 'dhcp-server'
+        )
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(tmpl_dir))
+        env.tests['vyos_defined'] = lambda v: not isinstance(v, jinja2.Undefined) and v is not None
+        env.filters['kea6_shared_network_json'] = lambda v: '[]'
+        tmpl = env.get_template('kea-dhcp6.conf.j2')
+
+        for has_ns in (False, True):
+            for has_ds in (False, True):
+                for has_pref in (False, True):
+                    gp = {}
+                    if has_ns:
+                        gp['name_server'] = ['2001:db8::53']
+                    if has_ds:
+                        gp['domain_search'] = ['a.example', 'b.example']
+                    ctx = {
+                        'lease_file': '/config/dhcp/dhcp6-leases.csv',
+                        'machine': 'x86_64',
+                        'log_level': 'info',
+                        'global_parameters': gp,
+                    }
+                    if has_pref:
+                        ctx['preference'] = '10'
+                    rendered = tmpl.render(**ctx)
+                    data = json.loads(rendered)
+                    opts = data['Dhcp6']['option-data']
+                    self.assertEqual(len(opts), int(has_ns) + int(has_ds) + int(has_pref))
+                    if has_ds:
+                        self.assertIn(
+                            {
+                                'name': 'domain-search',
+                                'code': 24,
+                                'space': 'dhcp6',
+                                'csv-format': True,
+                                'data': 'a.example, b.example',
+                            },
+                            opts,
+                        )
+
 
 if __name__ == '__main__':
     unittest.main()

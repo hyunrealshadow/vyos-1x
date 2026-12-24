@@ -116,6 +116,8 @@ class TestServiceDHCPv6Server(VyOSUnitTestSHIM.TestCase):
         conf_path = ['Dhcp6', 'shared-networks']
 
         self.cli_set(base_path + ['preference', preference])
+        for search in search_domains:
+            self.cli_set(base_path + ['global-parameters', 'domain-search', search])
         self.cli_set(pool + ['interface', interface])
         self.cli_set(pool + ['subnet-id', '1'])
         # we use the first subnet IP address as default gateway
@@ -190,6 +192,19 @@ class TestServiceDHCPv6Server(VyOSUnitTestSHIM.TestCase):
             conf_path + [0, 'subnet6'],
             'max-valid-lifetime',
             int(max_lease_time),
+        )
+
+        # Verify global options
+        self.verify_config_object(
+            obj,
+            ['Dhcp6', 'option-data'],
+            {
+                'name': 'domain-search',
+                'code': 24,
+                'space': 'dhcp6',
+                'csv-format': True,
+                'data': ', '.join(search_domains),
+            },
         )
 
         # Verify options
