@@ -626,6 +626,7 @@ def configure_service_disk(config_file: str,
     config.set(base + ['systemd', 'auto-load'])
     if container_storage:
         config.set(base + ['container-storage'])
+    config.set(base + ['coredump-storage'])
 
     with open(config_file, 'w') as f:
         f.write(config.to_string())

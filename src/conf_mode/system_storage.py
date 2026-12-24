@@ -22,6 +22,7 @@ from vyos.config import Config
 from vyos.service_disk import reconcile_mount
 from vyos.service_disk import reconcile_systemd_units
 from vyos.service_disk import sync_container_storage_conf
+from vyos.service_disk import sync_coredump_storage_mount
 from vyos.service_disk import teardown_service_disk
 from vyos.service_disk import validate_service_disk_config
 
@@ -66,6 +67,7 @@ def apply(cfg):
     mount_res = reconcile_mount(cfg)
     mounted = bool(mount_res.get('mounted'))
     sync_container_storage_conf('container_storage' in cfg and mounted)
+    sync_coredump_storage_mount('coredump_storage' in cfg and mounted)
 
     if mounted:
         reconcile_systemd_units(cfg.get('systemd') or {}, start_now=True)

@@ -91,6 +91,26 @@
             </properties>
             <command>${vyos_op_scripts_dir}/cpu.py show</command>
           </leafNode>
+          <node name="coredump">
+            <properties>
+              <help>Show systemd coredump records</help>
+            </properties>
+            <command>${vyos_op_scripts_dir}/coredump.py show</command>
+            <children>
+              <leafNode name="detail">
+                <properties>
+                  <help>Show detailed information for the latest coredump</help>
+                </properties>
+                <command>${vyos_op_scripts_dir}/coredump.py show_detail</command>
+              </leafNode>
+              <tagNode name="pid">
+                <properties>
+                  <help>Show detailed information for a specific coredump PID</help>
+                </properties>
+                <command>${vyos_op_scripts_dir}/coredump.py show_detail --pid "$5"</command>
+              </tagNode>
+            </children>
+          </node>
           <leafNode name="kernel-messages">
             <properties>
               <help>Show messages in kernel ring buffer</help>

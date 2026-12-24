@@ -308,6 +308,7 @@ class TestServiceDiskTemplatesAndInstaller(unittest.TestCase):
             tree.set(base + ['fs-type'], value='ext4', replace=True)
             tree.set(base + ['systemd', 'auto-load'])
             tree.set(base + ['container-storage'])
+            tree.set(base + ['coredump-storage'])
             Path(tmp_path).write_text(tree.to_string(), encoding='utf-8')
 
             parsed = sd.parse_service_disk_from_configtree(tmp_path)
@@ -315,10 +316,70 @@ class TestServiceDiskTemplatesAndInstaller(unittest.TestCase):
             self.assertEqual(parsed['uuid'], uuid)
             self.assertEqual(parsed['fs_type'], 'ext4')
             self.assertIn('container_storage', parsed)
+            self.assertIn('coredump_storage', parsed)
             self.assertIn('auto_load', parsed['systemd'])
         finally:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
+
+
+class TestCoredumpIntegration(unittest.TestCase):
+    def test_render_coredump_mount_unit(self):
+        rendered = sd.render_coredump_mount_unit()
+        self.assertIn('Requires=srv.mount', rendered)
+        self.assertIn('After=srv.mount', rendered)
+        self.assertIn('What=/srv/coredump', rendered)
+        self.assertIn('Where=/var/lib/systemd/coredump', rendered)
+        self.assertIn('Type=none', rendered)
+        self.assertIn('Options=bind', rendered)
+
+    def test_sync_coredump_mount_and_teardown_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            run_systemd = os.path.join(root, 'run', 'systemd', 'system')
+            src_dir = os.path.join(root, 'srv', 'coredump')
+            dst_dir = os.path.join(root, 'var', 'lib', 'systemd', 'coredump')
+            state_file = os.path.join(root, 'run', 'state.json')
+            os.makedirs(run_systemd, exist_ok=True)
+            calls: list[list[str]] = []
+
+            def fake_run(cmd):
+                calls.append(cmd)
+                return 0, '', ''
+
+            with patch('vyos.service_disk.is_path_mounted', side_effect=lambda p: p == sd.SERVICE_DISK_MOUNTPOINT):
+                sd.sync_coredump_storage_mount(
+                    True,
+                    runtime_systemd_dir=run_systemd,
+                    source_dir=src_dir,
+                    coredump_dir=dst_dir,
+                    runner=fake_run,
+                )
+            unit_path = os.path.join(run_systemd, sd.COREDUMP_MOUNT_UNIT)
+            self.assertTrue(os.path.isfile(unit_path))
+            self.assertIn(['systemctl', 'start', sd.COREDUMP_MOUNT_UNIT], calls)
+
+            calls.clear()
+            sd.teardown_service_disk(
+                runtime_systemd_dir=run_systemd,
+                state_file=state_file,
+                runner=fake_run,
+            )
+            stop_coredump = calls.index(['systemctl', 'stop', sd.COREDUMP_MOUNT_UNIT])
+            stop_srv = calls.index(['systemctl', 'stop', sd.SERVICE_DISK_MOUNT_UNIT])
+            self.assertLess(stop_coredump, stop_srv)
+            self.assertFalse(os.path.exists(unit_path))
+
+    def test_coredump_static_configs(self):
+        sysctl_text = Path('src/etc/sysctl.d/30-vyos-router.conf').read_text(encoding='utf-8')
+        self.assertIn('fs.suid_dumpable=2', sysctl_text)
+        self.assertNotIn('kernel.core_pattern=/var/core/', sysctl_text)
+
+        system_conf = Path('src/etc/systemd/system.conf.d/10-vyos-coredump.conf').read_text(encoding='utf-8')
+        self.assertIn('DefaultLimitCORE=infinity', system_conf)
+
+        coredump_conf = Path('src/etc/systemd/coredump.conf.d/10-vyos.conf').read_text(encoding='utf-8')
+        self.assertIn('Compress=yes', coredump_conf)
+        self.assertIn('MaxUse=512M', coredump_conf)
 
 
 if __name__ == '__main__':

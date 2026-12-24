@@ -26,6 +26,7 @@ from vyos.service_disk import parse_service_disk_from_configtree
 from vyos.service_disk import reconcile_mount
 from vyos.service_disk import reconcile_systemd_units
 from vyos.service_disk import sync_container_storage_conf
+from vyos.service_disk import sync_coredump_storage_mount
 from vyos.service_disk import validate_service_disk_config
 
 
@@ -42,6 +43,7 @@ def boot_mount(config_file: str) -> int:
     mount_res = reconcile_mount(cfg)
     mounted = bool(mount_res.get('mounted'))
     sync_container_storage_conf('container_storage' in cfg and mounted)
+    sync_coredump_storage_mount('coredump_storage' in cfg and mounted)
     return 0
 
 

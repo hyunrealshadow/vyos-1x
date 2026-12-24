@@ -24,8 +24,10 @@ from tabulate import tabulate
 
 import vyos.opmode
 from vyos.configquery import ConfigTreeQuery
+from vyos.service_disk import SERVICE_DISK_COREDUMP_DIR
 from vyos.service_disk import SERVICE_DISK_MOUNTPOINT
 from vyos.service_disk import SERVICE_DISK_SYSTEMD_DIR
+from vyos.service_disk import SYSTEMD_COREDUMP_DIR
 from vyos.service_disk import discover_srv_systemd_files
 from vyos.service_disk import get_active_podman_storage_dir
 from vyos.service_disk import get_mount_source
@@ -125,6 +127,12 @@ def _get_status_data() -> dict:
         'fs_type': fstype,
         'container_storage': bool(state.get('container_storage')),
         'podman_graphroot': get_active_podman_storage_dir(),
+        'coredump_storage': bool(state.get('coredump_storage')),
+        'coredump_dir': (
+            SERVICE_DISK_COREDUMP_DIR
+            if state.get('coredump_storage') and is_path_mounted(SYSTEMD_COREDUMP_DIR)
+            else SYSTEMD_COREDUMP_DIR
+        ),
         'usage': usage,
         'units': units,
         'quadlets': list(state.get('link_quadlets') or []),
@@ -146,6 +154,7 @@ def show(raw: bool):
         f"Mounted:          {'yes' if data['mounted'] else 'no'}",
         f"Filesystem:       {data['fs_type'] or '-'}",
         f"Podman graphroot: {data['podman_graphroot']}",
+        f"Coredump dir:     {data['coredump_dir']}",
     ]
     if data['usage']:
         u = data['usage']
