@@ -1145,6 +1145,7 @@ def kea_shared_network_json(shared_networks):
 def kea6_shared_network_json(shared_networks):
     from vyos.kea import kea6_parse_options
     from vyos.kea import kea6_parse_subnet
+    from vyos.kea import kea_parse_ddns_settings
     from json import dumps
     out = []
 
@@ -1156,6 +1157,9 @@ def kea6_shared_network_json(shared_networks):
             'name': name,
             'subnet6': []
         }
+
+        if 'dynamic_dns_update' in config:
+            network.update(kea_parse_ddns_settings(config['dynamic_dns_update']))
 
         if 'option' in config:
             network['option-data'] = kea6_parse_options(config['option'])

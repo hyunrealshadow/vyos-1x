@@ -24,7 +24,10 @@ from netaddr import IPRange
 
 from vyos.config import Config
 from vyos.kea import kea_fix_data_dir
+from vyos.kea import kea_get_sibling_ddns
+from vyos.kea import kea_merge_ddns_configs
 from vyos.kea import kea_test_config
+from vyos.kea import kea_verify_ddns_config
 from vyos.pki import wrap_certificate
 from vyos.pki import wrap_private_key
 from vyos.template import render
@@ -222,29 +225,14 @@ def get_config(config=None):
     if bool(list(dict_search_recursive(dhcp, 'ping_check'))):
         dhcp['any_ping_check'] = True
 
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+        conf, 'dhcpv6-server', vrf_name
+    )
+    dhcp['_sibling_ddns'] = sibling_ddns
+    dhcp['_sibling_log_level'] = sibling_log_level
+
     return dhcp
-
-
-def verify_ddns_domain(domain_type, domains, tsig_keys):
-    for domain_name, domain_config in domains.items():
-        if 'dns_server' in domain_config:
-            invalid_servers = []
-            for server_no, server_config in domain_config['dns_server'].items():
-                if 'address' not in server_config:
-                    invalid_servers.append(server_no)
-            if len(invalid_servers) > 0:
-                raise ConfigError(
-                    f'{domain_type} domain "{domain_name}" DNS servers {", ".join(invalid_servers)} '
-                    'in DDNS configuration need to have an IP address'
-                )
-
-        if 'key_name' in domain_config:
-            key_name = domain_config['key_name']
-            if key_name not in tsig_keys:
-                raise ConfigError(
-                    f'DDNS {domain_type} domain "{domain_name}" key-name "{key_name}" '
-                    'is not defined in dynamic-dns-update tsig-key'
-                )
 
 
 def verify(dhcp):
@@ -511,22 +499,12 @@ def verify(dhcp):
             raise ConfigError(f'listen-interface "{interface}" does not exist')
 
     if 'dynamic_dns_update' in dhcp:
-        ddns = dhcp['dynamic_dns_update']
-        if 'tsig_key' in ddns:
-            invalid_keys = []
-            for tsig_key_name, tsig_key_config in ddns['tsig_key'].items():
-                if not ('algorithm' in tsig_key_config and 'secret' in tsig_key_config):
-                    invalid_keys.append(tsig_key_name)
-            if len(invalid_keys) > 0:
-                raise ConfigError(f'Both algorithm and secret need to be set for TSIG keys: {", ".join(invalid_keys)}')
-
-        defined_tsig_keys = ddns.get('tsig_key', {}).keys()
-
-        if 'forward_domain' in ddns:
-            verify_ddns_domain('Forward', ddns['forward_domain'], defined_tsig_keys)
-
-        if 'reverse_domain' in ddns:
-            verify_ddns_domain('Reverse', ddns['reverse_domain'], defined_tsig_keys)
+        sibling_ddns = dhcp.get('_sibling_ddns')
+        sibling_keys = (sibling_ddns or {}).get('tsig_key', {}).keys()
+        kea_verify_ddns_config(
+            dhcp['dynamic_dns_update'], sibling_tsig_keys=sibling_keys
+        )
+        kea_merge_ddns_configs(dhcp['dynamic_dns_update'], sibling_ddns)
 
     if 'client_class' in dhcp:
         # Check client class values are valid
@@ -669,13 +647,22 @@ def generate(dhcp):
         user=user_group,
         group=user_group,
     )
-    if 'dynamic_dns_update' in dhcp:
+    merged_d2 = kea_merge_ddns_configs(
+        dhcp.get('dynamic_dns_update'), dhcp.get('_sibling_ddns')
+    )
+    if merged_d2 is not None:
+        d2_ctx = {
+            'dynamic_dns_update': merged_d2,
+            'log_level': dhcp.get('log_level', 'info'),
+        }
+        if 'vrf_context' in dhcp:
+            d2_ctx['vrf_context'] = dhcp['vrf_context']
         render(
             config_file_d2,
             'dhcp-server/kea-dhcp-ddns.conf.j2',
-            dhcp,
+            d2_ctx,
             user=user_group,
-            group=user_group
+            group=user_group,
         )
 
     return None
@@ -683,18 +670,46 @@ def generate(dhcp):
 
 def apply(dhcp):
     # if running in vrf, set base differently
-    if argv and len(argv) > 1:
-        vrf_name = argv[1]
-        services = [f'isc-kea-dhcp4-server@{vrf_name}', f'isc-kea-dhcp-ddns-server@{vrf_name}']
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    if vrf_name:
+        dhcp4_service = f'isc-kea-dhcp4-server@{vrf_name}.service'
+        ddns_service = f'isc-kea-dhcp-ddns-server@{vrf_name}.service'
     else:
-        services = ['isc-kea-dhcp4-server', 'isc-kea-dhcp-ddns-server']
+        dhcp4_service = 'isc-kea-dhcp4-server.service'
+        ddns_service = 'isc-kea-dhcp-ddns-server.service'
 
     if not dhcp or 'disable' in dhcp:
-        for service in services:
-            call(f'systemctl stop {service}.service')
-
+        call(f'systemctl stop {dhcp4_service}')
         if os.path.exists(config_file):
             os.unlink(config_file)
+
+        sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+            Config(), 'dhcpv6-server', vrf_name
+        )
+        if sibling_ddns is not None:
+            d2_ctx = {
+                'dynamic_dns_update': kea_merge_ddns_configs(sibling_ddns, None),
+                'log_level': sibling_log_level,
+            }
+            if vrf_name:
+                d2_ctx['vrf_context'] = vrf_name
+            render(
+                config_file_d2,
+                'dhcp-server/kea-dhcp-ddns.conf.j2',
+                d2_ctx,
+                user=user_group,
+                group=user_group,
+            )
+            result, output = kea_test_config('kea-dhcp-ddns', config_file_d2)
+            if not result:
+                raise ConfigError(
+                    f'Unexpected error with Kea DDNS configuration:\n{output}'
+                )
+            call(f'systemctl restart {ddns_service}')
+        else:
+            call(f'systemctl stop {ddns_service}')
+            if os.path.exists(config_file_d2):
+                os.unlink(config_file_d2)
 
         return None
 
@@ -702,13 +717,22 @@ def apply(dhcp):
     if not result:
         raise ConfigError(f'Unexpected error with Kea configuration:\n{output}')
 
-    for service in services:
-        action = 'restart'
+    call(f'systemctl restart {dhcp4_service}')
 
-        if 'isc-kea-dhcp-ddns-server' in service and 'dynamic_dns_update' not in dhcp:
-            action = 'stop'
-
-        call(f'systemctl {action} {service}.service')
+    merged_d2 = kea_merge_ddns_configs(
+        dhcp.get('dynamic_dns_update'), dhcp.get('_sibling_ddns')
+    )
+    if merged_d2 is not None:
+        result, output = kea_test_config('kea-dhcp-ddns', config_file_d2)
+        if not result:
+            raise ConfigError(
+                f'Unexpected error with Kea DDNS configuration:\n{output}'
+            )
+        call(f'systemctl restart {ddns_service}')
+    else:
+        call(f'systemctl stop {ddns_service}')
+        if os.path.exists(config_file_d2):
+            os.unlink(config_file_d2)
 
     return None
 

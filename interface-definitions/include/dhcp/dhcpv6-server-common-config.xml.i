@@ -1,5 +1,6 @@
 <!-- include start from dhcp/dhcpv6-server-common-config.xml.i -->
 #include <include/generic-disable-node.xml.i>
+#include <include/dhcp/ddns-global.xml.i>
 #include <include/listen-interface-multi-broadcast.xml.i>
 <leafNode name="disable-route-autoinstall">
   <properties>
@@ -39,6 +40,14 @@
     <constraintErrorMessage>Invalid DHCPv6 shared network name. May only contain letters, numbers and .-_</constraintErrorMessage>
   </properties>
   <children>
+    <node name="dynamic-dns-update">
+      <properties>
+        <help>Dynamically update Domain Name System (RFC4704)</help>
+      </properties>
+      <children>
+        #include <include/dhcp/ddns-settings.xml.i>
+      </children>
+    </node>
     #include <include/generic-disable-node.xml.i>
     #include <include/generic-description.xml.i>
     #include <include/generic-interface.xml.i>
@@ -59,6 +68,14 @@
         </valueHelp>
       </properties>
       <children>
+        <node name="dynamic-dns-update">
+          <properties>
+            <help>Dynamically update Domain Name System (RFC4704)</help>
+          </properties>
+          <children>
+            #include <include/dhcp/ddns-settings.xml.i>
+          </children>
+        </node>
         #include <include/dhcp/option-v6.xml.i>
         #include <include/generic-interface.xml.i>
         #include <include/dhcp/subnet-id.xml.i>
@@ -238,6 +255,14 @@
         </constraint>
       </properties>
       <children>
+        <node name="dynamic-dns-update">
+          <properties>
+            <help>Dynamically update Domain Name System (RFC4704)</help>
+          </properties>
+          <children>
+            #include <include/dhcp/ddns-settings.xml.i>
+          </children>
+        </node>
         #include <include/dhcp/option-v6.xml.i>
         #include <include/generic-interface.xml.i>
         <tagNode name="range">

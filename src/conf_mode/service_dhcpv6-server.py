@@ -29,7 +29,10 @@ from vyos.ipv6_pool import notify_poold_reload
 from vyos.ipv6_pool import parse_suffix_and_prefixlen
 from vyos.ipv6_pool import read_json_file
 from vyos.kea import kea_fix_data_dir
+from vyos.kea import kea_get_sibling_ddns
+from vyos.kea import kea_merge_ddns_configs
 from vyos.kea import kea_test_config
+from vyos.kea import kea_verify_ddns_config
 from vyos.template import render
 from vyos.utils.process import call
 from vyos.utils.file import write_file
@@ -42,6 +45,7 @@ airbag.enable()
 
 
 config_file = ''
+config_file_d2 = ''
 ctrl_socket = ''
 lease_file = ''
 
@@ -52,9 +56,10 @@ def _override_for_vrf(vrf_name):
     """
     This function is intended to override some of the global vars
     """
-    global ctrl_socket, config_file, lease_file
+    global ctrl_socket, config_file, config_file_d2, lease_file
 
     config_file = f'/run/kea/kea-{vrf_name}-dhcp6.conf'
+    config_file_d2 = f'/run/kea/kea-{vrf_name}-dhcp-ddns.conf'
     ctrl_socket = f'/run/kea/dhcp6-{vrf_name}-ctrl-socket'
     lease_file = f'/config/dhcp/dhcp6-{vrf_name}-leases.csv'
 
@@ -63,9 +68,10 @@ def _reset_vars():
     """
     This function is intended to reset global vars when vrf is not enabled
     """
-    global ctrl_socket, config_file, lease_file
+    global ctrl_socket, config_file, config_file_d2, lease_file
 
     config_file = '/run/kea/kea-dhcp6.conf'
+    config_file_d2 = '/run/kea/kea-dhcp-ddns.conf'
     ctrl_socket = '/run/kea/dhcp6-ctrl-socket'
     lease_file = '/config/dhcp/dhcp6-leases.csv'
 
@@ -100,8 +106,15 @@ def get_config(config=None):
     )
 
     # add vrf context if present
-    if argv and len(argv) > 1:
-        dhcpv6['vrf_context'] = argv[1]
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    if vrf_name:
+        dhcpv6['vrf_context'] = vrf_name
+
+    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+        conf, 'dhcp-server', vrf_name
+    )
+    dhcpv6['_sibling_ddns'] = sibling_ddns
+    dhcpv6['_sibling_log_level'] = sibling_log_level
 
     return dhcpv6
 
@@ -371,8 +384,51 @@ def verify(dhcpv6):
                           'this machine. At least one subnet6 must be connected such that '\
                           'DHCPv6 listens on an interface!')
 
+    if 'dynamic_dns_update' in dhcpv6:
+        sibling_ddns = dhcpv6.get('_sibling_ddns')
+        sibling_keys = (sibling_ddns or {}).get('tsig_key', {}).keys()
+        kea_verify_ddns_config(
+            dhcpv6['dynamic_dns_update'], sibling_tsig_keys=sibling_keys
+        )
+        kea_merge_ddns_configs(dhcpv6['dynamic_dns_update'], sibling_ddns)
 
     return None
+
+def _render_d2(ddns_cfg, log_level, vrf_name=None):
+    d2_ctx = {
+        'dynamic_dns_update': ddns_cfg,
+        'log_level': log_level,
+    }
+    if vrf_name:
+        d2_ctx['vrf_context'] = vrf_name
+    render(
+        config_file_d2,
+        'dhcp-server/kea-dhcp-ddns.conf.j2',
+        d2_ctx,
+        user=user_group,
+        group=user_group,
+    )
+
+def _reconcile_d2_without_dhcpv6(vrf_name, ddns_service):
+    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+        Config(), 'dhcp-server', vrf_name
+    )
+    if sibling_ddns is not None:
+        _render_d2(
+            kea_merge_ddns_configs(sibling_ddns, None),
+            sibling_log_level,
+            vrf_name,
+        )
+        result, output = kea_test_config('kea-dhcp-ddns', config_file_d2)
+        if not result:
+            raise ConfigError(
+                f'Unexpected error with Kea DDNS configuration:\n{output}'
+            )
+        call(f'systemctl restart {ddns_service}')
+    else:
+        call(f'systemctl stop {ddns_service}')
+        if os.path.exists(config_file_d2):
+            os.unlink(config_file_d2)
 
 def generate(dhcpv6):
     # bail out early - looks like removal from running config
@@ -396,15 +452,28 @@ def generate(dhcpv6):
         write_file(lease_file, '', user=user_group, group='vyattacfg', mode=0o644)
 
     render(config_file, 'dhcp-server/kea-dhcp6.conf.j2', expanded, user=user_group, group=user_group)
+
+    merged_d2 = kea_merge_ddns_configs(
+        dhcpv6.get('dynamic_dns_update'), dhcpv6.get('_sibling_ddns')
+    )
+    if merged_d2 is not None:
+        _render_d2(
+            merged_d2,
+            dhcpv6.get('log_level', 'info'),
+            dhcpv6.get('vrf_context'),
+        )
+
     return None
 
 def apply(dhcpv6):
     # if running in vrf, set base differently
-    if argv and len(argv) > 1:
-        vrf_name = argv[1]
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    if vrf_name:
         service_name = f'isc-kea-dhcp6-server@{vrf_name}.service'
+        ddns_service = f'isc-kea-dhcp-ddns-server@{vrf_name}.service'
     else:
         service_name = 'isc-kea-dhcp6-server.service'
+        ddns_service = 'isc-kea-dhcp-ddns-server.service'
 
     # bail out early - looks like removal from running config
     if not dhcpv6 or 'disable' in dhcpv6:
@@ -412,6 +481,7 @@ def apply(dhcpv6):
         call(f'systemctl stop {service_name}')
         if os.path.exists(config_file):
             os.unlink(config_file)
+        _reconcile_d2_without_dhcpv6(vrf_name, ddns_service)
         notify_poold_reload()
         return None
 
@@ -423,6 +493,7 @@ def apply(dhcpv6):
         call(f'systemctl stop {service_name}')
         if os.path.exists(config_file):
             os.unlink(config_file)
+        _reconcile_d2_without_dhcpv6(vrf_name, ddns_service)
         notify_poold_reload()
         return None
 
@@ -431,6 +502,22 @@ def apply(dhcpv6):
         raise ConfigError(f'Unexpected error with Kea configuration:\n{output}')
 
     call(f'systemctl restart {service_name}')
+
+    merged_d2 = kea_merge_ddns_configs(
+        dhcpv6.get('dynamic_dns_update'), dhcpv6.get('_sibling_ddns')
+    )
+    if merged_d2 is not None:
+        result, output = kea_test_config('kea-dhcp-ddns', config_file_d2)
+        if not result:
+            raise ConfigError(
+                f'Unexpected error with Kea DDNS configuration:\n{output}'
+            )
+        call(f'systemctl restart {ddns_service}')
+    else:
+        call(f'systemctl stop {ddns_service}')
+        if os.path.exists(config_file_d2):
+            os.unlink(config_file_d2)
+
     notify_poold_reload()
 
     return None

@@ -424,6 +424,9 @@ def kea6_parse_subnet(subnet, config):
 
         out['reservations'] = reservations
 
+    if 'dynamic_dns_update' in config:
+        out.update(kea_parse_ddns_settings(config['dynamic_dns_update']))
+
     return out
 
 
@@ -481,6 +484,134 @@ def kea_parse_ddns_settings(config):
         data['hostname-char-replacement'] = config['hostname_char_replacement']
 
     return data
+
+
+def kea_get_sibling_ddns(conf, sibling_service, vrf_name=None):
+    """Fetch sibling DHCP service DDNS config (v4 for v6, or v6 for v4)."""
+    if vrf_name:
+        base = ['vrf', 'name', vrf_name, 'service', sibling_service]
+    else:
+        base = ['service', sibling_service]
+
+    if not conf.exists(base):
+        return None, 'info'
+
+    sibling_cfg = conf.get_config_dict(
+        base,
+        key_mangling=('-', '_'),
+        no_tag_node_value_mangle=True,
+        get_first_key=True,
+        with_recursive_defaults=True,
+    )
+    if (
+        not sibling_cfg
+        or 'disable' in sibling_cfg
+        or 'dynamic_dns_update' not in sibling_cfg
+    ):
+        return None, 'info'
+
+    return sibling_cfg['dynamic_dns_update'], sibling_cfg.get('log_level', 'info')
+
+
+def kea_verify_ddns_domain(domain_type, domains, tsig_keys):
+    for domain_name, domain_config in domains.items():
+        if 'dns_server' in domain_config:
+            invalid_servers = []
+            for server_no, server_config in domain_config['dns_server'].items():
+                if 'address' not in server_config:
+                    invalid_servers.append(server_no)
+            if len(invalid_servers) > 0:
+                raise ConfigError(
+                    f'{domain_type} domain "{domain_name}" DNS servers {", ".join(invalid_servers)} '
+                    'in DDNS configuration need to have an IP address'
+                )
+
+        if 'key_name' in domain_config:
+            key_name = domain_config['key_name']
+            if key_name not in tsig_keys:
+                raise ConfigError(
+                    f'DDNS {domain_type} domain "{domain_name}" key-name "{key_name}" '
+                    'is not defined in dynamic-dns-update tsig-key'
+                )
+
+
+def kea_verify_ddns_config(ddns, sibling_tsig_keys=None):
+    if 'tsig_key' in ddns:
+        invalid_keys = []
+        for tsig_key_name, tsig_key_config in ddns['tsig_key'].items():
+            if not ('algorithm' in tsig_key_config and 'secret' in tsig_key_config):
+                invalid_keys.append(tsig_key_name)
+        if len(invalid_keys) > 0:
+            raise ConfigError(
+                f'Both algorithm and secret need to be set for TSIG keys: {", ".join(invalid_keys)}'
+            )
+
+    defined_tsig_keys = set(ddns.get('tsig_key', {}).keys()) | set(
+        sibling_tsig_keys or ()
+    )
+
+    if 'forward_domain' in ddns:
+        kea_verify_ddns_domain('Forward', ddns['forward_domain'], defined_tsig_keys)
+
+    if 'reverse_domain' in ddns:
+        kea_verify_ddns_domain('Reverse', ddns['reverse_domain'], defined_tsig_keys)
+
+
+def _normalize_ddns_domain(domain_cfg):
+    servers = []
+    for server_cfg in (domain_cfg.get('dns_server') or {}).values():
+        port = server_cfg.get('port')
+        servers.append((str(server_cfg.get('address', '')), str(port) if port is not None else None))
+    return (domain_cfg.get('key_name'), tuple(sorted(servers)))
+
+
+def kea_merge_ddns_configs(primary_ddns, secondary_ddns):
+    """Merge DHCPv4 and DHCPv6 DDNS settings for the shared kea-dhcp-ddns (D2) daemon."""
+    from copy import deepcopy
+
+    if primary_ddns is None and secondary_ddns is None:
+        return None
+
+    merged = {}
+    tsig_keys = {}
+    for src in (primary_ddns, secondary_ddns):
+        if not src:
+            continue
+        for key_name, key_cfg in (src.get('tsig_key') or {}).items():
+            if key_name in tsig_keys:
+                existing = tsig_keys[key_name]
+                if (
+                    existing.get('algorithm') != key_cfg.get('algorithm')
+                    or existing.get('secret') != key_cfg.get('secret')
+                ):
+                    raise ConfigError(
+                        f'Conflicting DDNS TSIG key "{key_name}" between DHCPv4 and DHCPv6 configurations'
+                    )
+            else:
+                tsig_keys[key_name] = deepcopy(key_cfg)
+    if tsig_keys:
+        merged['tsig_key'] = tsig_keys
+
+    for section_key, label in (
+        ('forward_domain', 'forward'),
+        ('reverse_domain', 'reverse'),
+    ):
+        domains = {}
+        for src in (primary_ddns, secondary_ddns):
+            if not src:
+                continue
+            for domain_name, domain_cfg in (src.get(section_key) or {}).items():
+                if domain_name in domains:
+                    if _normalize_ddns_domain(domains[domain_name]) != _normalize_ddns_domain(domain_cfg):
+                        raise ConfigError(
+                            f'Conflicting DDNS {label} domain "{domain_name}" between DHCPv4 and DHCPv6 configurations'
+                        )
+                else:
+                    domains[domain_name] = deepcopy(domain_cfg)
+        if domains:
+            merged[section_key] = domains
+
+    return merged
 
 
 def _ctrl_socket_command(inet, vrf_name, command, args=None):

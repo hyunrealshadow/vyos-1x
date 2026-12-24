@@ -31,7 +31,9 @@ from vyos.utils.process import process_named_running
 from vyos.utils.file import read_file
 
 PROCESS_NAME = 'kea-dhcp6'
+D2_PROCESS_NAME = 'kea-dhcp-ddns'
 KEA6_CONF = '/var/run/kea/kea-dhcp6.conf'
+KEA6_D2_CONF = '/var/run/kea/kea-dhcp-ddns.conf'
 KEA_DATA_DIR = '/config/dhcp'
 base_path = ['service', 'dhcpv6-server']
 
@@ -543,6 +545,73 @@ class TestServiceDHCPv6Server(VyOSUnitTestSHIM.TestCase):
         self.assertTrue(process_named_running(PROCESS_NAME))
         # the server identity clients already know must survive the repair
         self.assertIn(server_duid, cmdl(['cat', duid_file], sudo=True))
+
+    def test_dhcpv6_dynamic_dns_update(self):
+        shared_net_name = 'SMOKE-6DDNS'
+        shared = base_path + ['shared-network-name', shared_net_name]
+        pool = shared + ['subnet', subnet]
+        ddns = base_path + ['dynamic-dns-update']
+
+        self.cli_set(ddns + ['send-updates', 'enable'])
+        self.cli_set(ddns + ['conflict-resolution', 'enable'])
+        self.cli_set(ddns + ['override-no-update', 'enable'])
+        self.cli_set(ddns + ['override-client-update', 'enable'])
+        self.cli_set(ddns + ['replace-client-name', 'always'])
+        self.cli_set(ddns + ['update-on-renew', 'enable'])
+        self.cli_set(ddns + ['qualifying-suffix', 'domain.lan.'])
+
+        self.cli_set(ddns + ['tsig-key', 'domain-lan-updates', 'algorithm', 'sha256'])
+        self.cli_set(
+            ddns
+            + [
+                'tsig-key',
+                'domain-lan-updates',
+                'secret',
+                'nC6PeMHNF6qjSfKm5XKchi7QdkoCBo0cWPZpTMncQ6k=',
+            ]
+        )
+        self.cli_set(
+            ddns + ['forward-domain', 'domain.lan.', 'key-name', 'domain-lan-updates']
+        )
+        self.cli_set(
+            ddns + ['forward-domain', 'domain.lan.', 'dns-server', '1', 'address', '10.10.0.2']
+        )
+
+        self.cli_set(shared + ['dynamic-dns-update', 'send-updates', 'enable'])
+        self.cli_set(shared + ['dynamic-dns-update', 'ttl-percent', '75'])
+
+        self.cli_set(pool + ['subnet-id', '1'])
+        self.cli_set(pool + ['range', '1', 'start', inc_ip(subnet, 256)])
+        self.cli_set(pool + ['range', '1', 'stop', inc_ip(subnet, 65535)])
+        self.cli_set(pool + ['dynamic-dns-update', 'generated-prefix', 'host6'])
+
+        self.cli_commit()
+
+        obj = loads(read_file(KEA6_CONF))
+        self.assertTrue(obj['Dhcp6']['dhcp-ddns']['enable-updates'])
+        self.assertTrue(obj['Dhcp6']['ddns-send-updates'])
+        self.assertTrue(obj['Dhcp6']['ddns-use-conflict-resolution'])
+        self.assertTrue(obj['Dhcp6']['ddns-override-no-update'])
+        self.assertTrue(obj['Dhcp6']['ddns-override-client-update'])
+        self.assertEqual(obj['Dhcp6']['ddns-replace-client-name'], 'always')
+        self.assertTrue(obj['Dhcp6']['ddns-update-on-renew'])
+        self.assertEqual(obj['Dhcp6']['ddns-qualifying-suffix'], 'domain.lan.')
+        self.assertEqual(obj['Dhcp6']['shared-networks'][0]['ddns-ttl-percent'], 0.75)
+        self.assertEqual(
+            obj['Dhcp6']['shared-networks'][0]['subnet6'][0]['ddns-generated-prefix'],
+            'host6',
+        )
+
+        obj_d2 = loads(read_file(KEA6_D2_CONF))
+        self.assertEqual(obj_d2['DhcpDdns']['tsig-keys'][0]['name'], 'domain-lan-updates')
+        self.assertEqual(obj_d2['DhcpDdns']['tsig-keys'][0]['algorithm'], 'HMAC-SHA256')
+        self.assertEqual(
+            obj_d2['DhcpDdns']['forward-ddns']['ddns-domains'][0]['name'],
+            'domain.lan.',
+        )
+
+        self.assertTrue(process_named_running(PROCESS_NAME))
+        self.assertTrue(process_named_running(D2_PROCESS_NAME))
 
 
 if __name__ == '__main__':

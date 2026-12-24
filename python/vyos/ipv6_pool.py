@@ -1465,6 +1465,8 @@ def expand_kea6_config(
                 subnet_cfg['option'] = deepcopy(fp_cfg['option'])
             if 'lease_time' in fp_cfg:
                 subnet_cfg['lease_time'] = deepcopy(fp_cfg['lease_time'])
+            if 'dynamic_dns_update' in fp_cfg:
+                subnet_cfg['dynamic_dns_update'] = deepcopy(fp_cfg['dynamic_dns_update'])
 
             if 'range' in fp_cfg:
                 ranges_out: dict = {}
