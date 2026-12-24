@@ -21,6 +21,7 @@ server {
     server_tokens off;
     server_name {{ hostname }};
     root /srv/localui;
+    index index.html;
 
 {% if request_body_size_limit is vyos_defined %}
     client_max_body_size {{ request_body_size_limit }}M;
@@ -74,5 +75,29 @@ server {
         deny all;
 {% endif %}
     }
+    # Local UI static assets: prefer /srv/localui override, fallback to built-in /usr/share/vyos/localui
+    location /assets/ {
+        root /srv/localui;
+        try_files $uri @localui_builtin_assets;
+    }
+    location @localui_builtin_assets {
+        root /usr/share/vyos/localui;
+        try_files $uri =404;
+    }
+
+    # Local UI SPA: prefer /srv/localui override (when populated), fallback to built-in /usr/share/vyos/localui
+    location / {
+        root /srv/localui;
+        try_files $uri @localui_srv_index;
+    }
+    location @localui_srv_index {
+        root /srv/localui;
+        try_files /index.html @localui_builtin;
+    }
+    location @localui_builtin {
+        root /usr/share/vyos/localui;
+        try_files $uri /index.html =404;
+    }
+
     error_page 497 =301 https://$host:{{ port }}$request_uri;
 }
