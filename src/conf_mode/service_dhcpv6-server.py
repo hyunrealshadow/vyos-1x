@@ -94,8 +94,21 @@ def get_config(config=None):
 
         # vrf is not defined reset vars
         _reset_vars()
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+        conf, 'dhcp-server', vrf_name
+    )
     if not conf.exists(base):
-        return None
+        if sibling_ddns is None:
+            return None
+        deleted = {
+            '_deleted': True,
+            '_sibling_ddns': sibling_ddns,
+            '_sibling_log_level': sibling_log_level,
+        }
+        if vrf_name:
+            deleted['vrf_context'] = vrf_name
+        return deleted
 
     dhcpv6 = conf.get_config_dict(
         base,
@@ -106,13 +119,9 @@ def get_config(config=None):
     )
 
     # add vrf context if present
-    vrf_name = argv[1] if (argv and len(argv) > 1) else None
     if vrf_name:
         dhcpv6['vrf_context'] = vrf_name
 
-    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
-        conf, 'dhcp-server', vrf_name
-    )
     dhcpv6['_sibling_ddns'] = sibling_ddns
     dhcpv6['_sibling_log_level'] = sibling_log_level
 
@@ -120,7 +129,7 @@ def get_config(config=None):
 
 def verify(dhcpv6):
     # bail out early - looks like removal from running config
-    if not dhcpv6 or 'disable' in dhcpv6:
+    if not dhcpv6 or dhcpv6.get('_deleted') or 'disable' in dhcpv6:
         return None
 
     # If DHCP is enabled we need one share-network
@@ -409,10 +418,9 @@ def _render_d2(ddns_cfg, log_level, vrf_name=None):
         group=user_group,
     )
 
-def _reconcile_d2_without_dhcpv6(vrf_name, ddns_service):
-    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
-        Config(), 'dhcp-server', vrf_name
-    )
+def _reconcile_d2_without_dhcpv6(dhcpv6, vrf_name, ddns_service):
+    sibling_ddns = dhcpv6.get('_sibling_ddns') if dhcpv6 else None
+    sibling_log_level = dhcpv6.get('_sibling_log_level', 'info') if dhcpv6 else 'info'
     if sibling_ddns is not None:
         _render_d2(
             kea_merge_ddns_configs(sibling_ddns, None),
@@ -432,7 +440,7 @@ def _reconcile_d2_without_dhcpv6(vrf_name, ddns_service):
 
 def generate(dhcpv6):
     # bail out early - looks like removal from running config
-    if not dhcpv6 or 'disable' in dhcpv6:
+    if not dhcpv6 or dhcpv6.get('_deleted') or 'disable' in dhcpv6:
         return None
 
     pool_state = read_json_file(STATE_FILE, default={})
@@ -476,12 +484,12 @@ def apply(dhcpv6):
         ddns_service = 'isc-kea-dhcp-ddns-server.service'
 
     # bail out early - looks like removal from running config
-    if not dhcpv6 or 'disable' in dhcpv6:
+    if not dhcpv6 or dhcpv6.get('_deleted') or 'disable' in dhcpv6:
         # DHCP server is removed in the commit
         call(f'systemctl stop {service_name}')
         if os.path.exists(config_file):
             os.unlink(config_file)
-        _reconcile_d2_without_dhcpv6(vrf_name, ddns_service)
+        _reconcile_d2_without_dhcpv6(dhcpv6, vrf_name, ddns_service)
         notify_poold_reload()
         return None
 
@@ -493,7 +501,7 @@ def apply(dhcpv6):
         call(f'systemctl stop {service_name}')
         if os.path.exists(config_file):
             os.unlink(config_file)
-        _reconcile_d2_without_dhcpv6(vrf_name, ddns_service)
+        _reconcile_d2_without_dhcpv6(dhcpv6, vrf_name, ddns_service)
         notify_poold_reload()
         return None
 

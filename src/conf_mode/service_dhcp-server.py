@@ -175,8 +175,21 @@ def get_config(config=None):
 
         # vrf is not defined reset vars
         _reset_vars()
+    vrf_name = argv[1] if (argv and len(argv) > 1) else None
+    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
+        conf, 'dhcpv6-server', vrf_name
+    )
     if not conf.exists(base):
-        return None
+        if sibling_ddns is None:
+            return None
+        deleted = {
+            '_deleted': True,
+            '_sibling_ddns': sibling_ddns,
+            '_sibling_log_level': sibling_log_level,
+        }
+        if vrf_name:
+            deleted['vrf_context'] = vrf_name
+        return deleted
 
     dhcp = conf.get_config_dict(
         base,
@@ -225,10 +238,6 @@ def get_config(config=None):
     if bool(list(dict_search_recursive(dhcp, 'ping_check'))):
         dhcp['any_ping_check'] = True
 
-    vrf_name = argv[1] if (argv and len(argv) > 1) else None
-    sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
-        conf, 'dhcpv6-server', vrf_name
-    )
     dhcp['_sibling_ddns'] = sibling_ddns
     dhcp['_sibling_log_level'] = sibling_log_level
 
@@ -237,7 +246,7 @@ def get_config(config=None):
 
 def verify(dhcp):
     # bail out early - looks like removal from running config
-    if not dhcp or 'disable' in dhcp:
+    if not dhcp or dhcp.get('_deleted') or 'disable' in dhcp:
         return None
 
     # If DHCP is enabled we need one share-network
@@ -597,7 +606,7 @@ def verify(dhcp):
 
 def generate(dhcp):
     # bail out early - looks like removal from running config
-    if not dhcp or 'disable' in dhcp:
+    if not dhcp or dhcp.get('_deleted') or 'disable' in dhcp:
         return None
 
     dhcp['lease_file'] = lease_file
@@ -678,14 +687,13 @@ def apply(dhcp):
         dhcp4_service = 'isc-kea-dhcp4-server.service'
         ddns_service = 'isc-kea-dhcp-ddns-server.service'
 
-    if not dhcp or 'disable' in dhcp:
+    if not dhcp or dhcp.get('_deleted') or 'disable' in dhcp:
         call(f'systemctl stop {dhcp4_service}')
         if os.path.exists(config_file):
             os.unlink(config_file)
 
-        sibling_ddns, sibling_log_level = kea_get_sibling_ddns(
-            Config(), 'dhcpv6-server', vrf_name
-        )
+        sibling_ddns = dhcp.get('_sibling_ddns') if dhcp else None
+        sibling_log_level = dhcp.get('_sibling_log_level', 'info') if dhcp else 'info'
         if sibling_ddns is not None:
             d2_ctx = {
                 'dynamic_dns_update': kea_merge_ddns_configs(sibling_ddns, None),
